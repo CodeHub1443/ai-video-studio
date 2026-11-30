@@ -274,13 +274,14 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                         "approval is not for this adaptation",
                     )
                 # As of the first start of the take's job (DM-2): later staleness does not reach back.
-                # If nothing has started, a take past 'planned' needs an approval in force now.
+                # If nothing has started, a live take past 'planned' needs an approval in force now. A take that
+                # failed without a start (admission refused) used no approval, like a canceled one.
                 started = starts.get(take.take_id)
                 if started is not None:
                     in_force = approval_valid_at(approval, started)
                 else:
                     in_force = (
-                        take.state in (TakeState.PLANNED, TakeState.CANCELED)
+                        take.state in (TakeState.PLANNED, TakeState.CANCELED, TakeState.FAILED)
                         or approval.state is ApprovalState.APPROVED
                     )
                 if not in_force:

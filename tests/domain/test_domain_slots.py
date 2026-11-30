@@ -523,6 +523,96 @@ def test_the_take_must_be_produced_or_approved_while_the_binding_is_live() -> No
     assert "slot.take_provenance" not in gone
 
 
+def _unlisted(
+    take_state: TakeState, *, artifact: bool, shot_id: str = "shot_1"
+) -> dict[str, tuple[Any, ...]]:
+    """Version ver_1 comes from the job of take_1, which does not list it: either a job output of a rejected
+    take, or a stage artifact next to the listed output ver_out."""
+    parts = produced(take_state, shot_id, "ver_out" if artifact else "ver_1")
+    old_take: dict[str, Any] = {f.name: getattr(parts["takes"][0], f.name) for f in fields(Take)}
+    if artifact:
+        made = parts["attempts"][0]
+        old: dict[str, Any] = {f.name: getattr(made, f.name) for f in fields(Attempt)}
+        old["artifact_version_ids"] = ("ver_1",)
+        parts["attempts"] = (Attempt(**old),)
+        parts["assets"] += (asset("ver_1"),)
+        parts["asset_versions"] += (
+            version(
+                "ver_1",
+                parts["asset_versions"][0].provenance,
+                object_ref=ObjectRef(sha256=sha("ver_1"), size_bytes=1),
+            ),
+        )
+    else:
+        old_take["output_version_ids"] = ()
+        parts["takes"] = (Take(**old_take),)
+    return parts
+
+
+def _rejection() -> Approval:
+    base: dict[str, Any] = {
+        "approval_id": "apv_review",
+        "subject": ApprovalSubject(kind=ApprovalSubjectKind.TAKE, subject_id="take_1"),
+        "purpose": ApprovalPurpose.CONTENT_REVIEW,
+        "state": ApprovalState.REJECTED,
+        "decided_by": "ada",
+        "decided_at": T0,
+    }
+    return Approval(**base)
+
+
+def test_an_unlisted_output_of_a_rejected_take_cannot_skip_its_review() -> None:
+    parts = _unlisted(TakeState.REJECTED, artifact=False)
+    approvals = (selection(), _rejection())
+    assert codes(approvals=(_rejection(),), **parts) == []
+    unnamed = codes(slot_bindings=(binding(),), approvals=approvals, **parts)
+    assert unnamed == ["slot.take_provenance"]
+    named = codes(slot_bindings=(binding(take_id="take_1"),), approvals=approvals, **parts)
+    assert named == ["slot.take_provenance", "approval.selection_review"]
+    # provenance never changes, so the rule also holds for history
+    history = codes(slot_bindings=(binding(state=WITHDRAWN),), approvals=(_rejection(),), **parts)
+    assert history == ["slot.take_provenance"]
+
+
+def test_a_stage_artifact_cannot_skip_the_take_review() -> None:
+    parts = _unlisted(TakeState.PRODUCED, artifact=True)
+    assert codes(**parts) == []
+    for bound in (binding(), binding(take_id="take_1")):
+        assert codes(slot_bindings=(bound,), **parts) == ["slot.take_provenance"]
+    # only output slots are reviewed through a take
+    member = slot("slot_m", role="plate", direction=MEMBER)
+    plate = binding(slot_id="slot_m")
+    assert codes(slots=(slot(), member), slot_bindings=(plate,), **parts) == []
+
+
+def test_an_artifact_of_another_shots_take_is_refused() -> None:
+    parts: dict[str, Any] = _unlisted(TakeState.PRODUCED, artifact=True, shot_id="shot_2")
+    parts["shots"] = (shot(), shot("shot_2", 2))
+    parts["slots"] = (slot(), slot("slot_2", owner_id="shot_2"))
+    assert codes(slot_bindings=(binding(),), **parts) == ["slot.take_provenance"]
+    named = codes(slot_bindings=(binding(take_id="take_1"),), **parts)
+    assert named == ["slot.take_provenance", "ref.mismatch"]
+
+
+def test_the_output_names_its_own_take_not_another_that_lists_it() -> None:
+    parts = produced()
+    other: dict[str, Any] = {f.name: getattr(parts["takes"][0], f.name) for f in fields(Take)}
+    other.update(take_id="take_2", number=2, state=TakeState.REJECTED)
+    parts["takes"] += (Take(**other),)
+    history = binding(take_id="take_2", state=WITHDRAWN)
+    found = codes(slot_bindings=(history,), **parts)
+    assert found.count("slot.take_provenance") == 1
+
+
+def test_the_output_of_a_job_without_a_take_names_none() -> None:
+    parts = produced()
+    old: dict[str, Any] = {f.name: getattr(parts["jobs"][0], f.name) for f in fields(Job)}
+    old["take_id"] = None
+    parts["jobs"] = (Job(**old),)
+    parts["takes"] = ()
+    assert codes(slot_bindings=(binding(),), **parts) == []
+
+
 def test_a_shot_output_take_belongs_to_that_shot() -> None:
     parts = produced(shot_id="shot_2")
     shots = (shot(), shot("shot_2", 2))
@@ -607,6 +697,73 @@ def test_a_workflow_continuity_binding_follows_the_lineage() -> None:
     assert codes(**continuity()) == []
 
 
+def test_a_workflow_binding_needs_a_link_from_the_upstream_slot() -> None:
+    """R-16: the link is asked of live bindings only, since plan apply may remove it later."""
+    parts = continuity()
+    parts["slot_links"] = ()
+    assert codes(**parts) == ["slot_binding.binder"]
+    # a link between other slots does not count
+    parts["slots"] += (start_frame("slot_in"),)
+    parts["slot_links"] = (_link(downstream="slot_in"),)
+    assert codes(**parts) == ["slot_binding.binder"]
+    # a human may record continuity without a declared link
+    assert codes(**{**continuity(bound_by=SlotBinder.HUMAN), "slot_links": ()}) == []
+    assert codes(**{**continuity(state=WITHDRAWN), "slot_links": ()}) == []
+
+
+def test_a_workflow_binding_needs_the_link_in_the_right_direction() -> None:
+    slots = (slot(), slot("slot_b", role="copy", direction=MEMBER))
+    rows = (
+        binding(),
+        binding(
+            "sb_2",
+            slot_id="slot_b",
+            bound_by=SlotBinder.WORKFLOW,
+            upstream_slot_binding_id="sb_1",
+        ),
+    )
+    same = SlotLinkRelation.SAME_CONTENT
+    parts = media("ver_1")
+    forward, backward = _link("slot_out", "slot_b", same), _link("slot_b", "slot_out", same)
+    assert codes(slots=slots, slot_bindings=rows, slot_links=(forward,), **parts) == []
+    found = codes(slots=slots, slot_bindings=rows, slot_links=(backward,), **parts)
+    assert found == ["slot_binding.binder"]
+
+
+def test_a_workflow_never_follows_a_binding_of_its_own_slot() -> None:
+    def rows(**kw: Any) -> tuple[SlotBinding, ...]:
+        second: dict[str, Any] = {
+            "sequence": 2,
+            "supersedes_slot_binding_id": "sb_1",
+            "upstream_slot_binding_id": "sb_1",
+            "bound_by": SlotBinder.WORKFLOW,
+        }
+        second.update(kw)
+        return (binding(state=SUPERSEDED), binding("sb_2", **second))
+
+    assert _chain(*rows()) == ["slot_binding.binder"]
+    assert _chain(*rows(state=WITHDRAWN)) == ["slot_binding.binder"]  # immutable: history too
+    assert _chain(*rows(bound_by=SlotBinder.HUMAN)) == []
+
+
+def test_a_workflow_cannot_rebind_a_human_filled_output_slot() -> None:
+    """Neither from the slot's own binding (above) nor from another slot that no link connects to it."""
+    parts = media("ver_1")
+    slots = (slot(), slot("slot_b", role="plate", direction=MEMBER))
+    rows = (
+        binding("sb_0", slot_id="slot_b"),
+        binding(state=SUPERSEDED),
+        binding(
+            "sb_2",
+            sequence=2,
+            supersedes_slot_binding_id="sb_1",
+            upstream_slot_binding_id="sb_0",
+            bound_by=SlotBinder.WORKFLOW,
+        ),
+    )
+    assert codes(slots=slots, slot_bindings=rows, **parts) == ["slot_binding.binder"]
+
+
 def test_continuity_needs_a_lineage_path() -> None:
     parts = continuity()
     parts["lineage"] = ()
@@ -618,6 +775,7 @@ def test_only_a_human_may_assert_continuity_for_an_imported_version() -> None:
     def parts(binder: SlotBinder) -> dict[str, Any]:
         return {
             "slots": (slot(), start_frame()),
+            "slot_links": (_link(),),
             "slot_bindings": (
                 binding(),
                 binding(

@@ -452,6 +452,9 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     versions = {x.version_id: x for x in s.asset_versions}
     assets = {x.asset_id: x for x in s.assets}
     takes = {x.take_id: x for x in s.takes}
+    job_takes: dict[str | None, TakeId] = {
+        j.job_id: j.take_id for j in s.jobs if j.take_id is not None
+    }
     take_outputs = {v for t in s.takes for v in t.output_version_ids}
     selected = approved_selections(s)
     reviewed = _approved(s, ApprovalSubjectKind.TAKE, ApprovalPurpose.CONTENT_REVIEW)
@@ -492,8 +495,18 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             )
         if slot.direction is not SlotDirection.OUTPUT:
             continue
+        # Derived from the version's provenance, so an output or stage artifact that the take does not list
+        # cannot skip the take's review. Imported versions and take-less jobs have no producing take.
+        producer = None if version is None else job_takes.get(version.provenance.job_id)
+        if producer is not None and bound.take_id != producer:
+            _issue(
+                issues,
+                "slot.take_provenance",
+                where,
+                f"a version produced for take {producer} and bound to an output slot names that take",
+            )
         if bound.take_id is None:
-            if bound.version_id in take_outputs:
+            if producer is None and bound.version_id in take_outputs:
                 _issue(
                     issues,
                     "slot.take_provenance",
@@ -579,7 +592,11 @@ def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
 
 def _check_continuity(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     """A continuity binding's version must descend from the upstream version (or be it). A human may assert the
-    relation for an imported version, which cannot have lineage parents; a workflow may not."""
+    relation for an imported version, which cannot have lineage parents; a workflow may not.
+
+    R-16: a workflow binds only along a declared ``SlotLink``, from another slot. The link is plan data that may
+    be removed later, so it is asked of ACTIVE bindings only: history is not re-judged."""
+    links = {(x.upstream_slot_id, x.downstream_slot_id) for x in s.slot_links}
     by_id = {x.slot_binding_id: x for x in s.slot_bindings}
     versions = {x.version_id: x for x in s.asset_versions}
     children: dict[str, list[str]] = defaultdict(list)
@@ -609,6 +626,24 @@ def _check_continuity(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             _issue(issues, "ref.missing", f"{where}.upstream", f"unknown binding {upstream_id}")
             continue
         edges.append((upstream.slot_binding_id, bound.slot_binding_id))
+        if bound.bound_by is SlotBinder.WORKFLOW:
+            if upstream.slot_id == bound.slot_id:
+                _issue(
+                    issues,
+                    "slot_binding.binder",
+                    where,
+                    "a workflow binding follows a binding of another slot",
+                )
+            elif (
+                bound.state is SlotBindingState.ACTIVE
+                and (upstream.slot_id, bound.slot_id) not in links
+            ):
+                _issue(
+                    issues,
+                    "slot_binding.binder",
+                    where,
+                    "a workflow binding needs a slot link from the upstream binding's slot",
+                )
         version = versions.get(bound.version_id)
         asserted = (
             bound.bound_by is SlotBinder.HUMAN

@@ -19,7 +19,15 @@ from studio.domain.production import (
     Take,
     check_adapted_keys,
 )
-from studio.domain.recovery import AttemptInitiator, RecoveryPolicySnapshot, TakeOrigin
+from studio.domain.recovery import (
+    AdmissionRefusal,
+    AttemptEndCause,
+    AttemptInitiator,
+    ErrorClass,
+    JobFailure,
+    RecoveryPolicySnapshot,
+    TakeOrigin,
+)
 from studio.domain.slots import Slot, SlotDirection, SlotOwnerKind
 from studio.domain.states import (
     APPROVAL_TRANSITIONS,
@@ -274,7 +282,7 @@ def codes(**parts: Any) -> list[str]:
     return [i.code for i in validate_snapshot(snapshot)]
 
 
-def job(state: JobState) -> Job:
+def job(state: JobState, **kw: Any) -> Job:
     base: dict[str, Any] = {
         "job_id": "job_1",
         "project_id": "proj_1",
@@ -285,6 +293,7 @@ def job(state: JobState) -> Job:
         "task_fingerprint": TASKFP,
         "recovery_policy": RecoveryPolicySnapshot.no_automatic_recovery(),
     }
+    base.update(kw)
     return Job(**base)
 
 
@@ -428,6 +437,43 @@ def test_before_any_start_the_approval_must_be_approved_now() -> None:
     ]
     # A planned take that nothing has started needs no approval yet.
     assert codes(takes=(take(), adapted()), approvals=(stale,)) == []
+
+
+def test_an_adapted_take_refused_at_admission_outlives_its_approval() -> None:
+    """Failed without any attempt: the approval was never used, so its later staleness is irrelevant."""
+    refusal = JobFailure(
+        error_class=ErrorClass.RESOURCE,
+        detail="does not fit",
+        refusal=AdmissionRefusal.EXCEEDS_CAPACITY,
+    )
+    refused: dict[str, Any] = {
+        "takes": (take(), adapted(state=TakeState.FAILED)),
+        "jobs": (job(JobState.FAILED, failure=refusal),),
+    }
+    assert codes(approvals=(approval(),), **refused) == []
+    assert codes(approvals=(approval(state=ApprovalState.STALE),), **refused) == []
+
+
+def test_a_failed_adapted_take_that_started_is_judged_at_its_start() -> None:
+    failed: dict[str, Any] = {
+        "attempt_id": "att_1",
+        "job_id": "job_1",
+        "number": 1,
+        "initiated_by": AttemptInitiator.AUTOMATIC,
+        "state": AttemptState.FAILED,
+        "error_class": ErrorClass.RESOURCE,
+        "cause": AttemptEndCause.ENGINE,
+        "started_at": at(5),
+        "finished_at": at(6),
+    }
+    parts: dict[str, Any] = {
+        "takes": (take(), adapted(state=TakeState.FAILED)),
+        "jobs": (job(JobState.FAILED),),
+        "attempts": (Attempt(**failed),),
+    }
+    assert codes(approvals=(approval(state=ApprovalState.STALE, stale=10),), **parts) == []
+    stale_before = approval(state=ApprovalState.STALE, stale=3)
+    assert codes(approvals=(stale_before,), **parts) == ["state.adaptation"]
 
 
 # ---------------------------------------------------------------- one current decision (DM-9)
