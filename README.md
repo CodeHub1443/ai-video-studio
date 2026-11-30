@@ -4,32 +4,56 @@ Local-first production studio for commercial video, controlled from Python. It c
 ComfyUI (images), the independent LTX-2.5 streaming runtime (video + audio), and FFmpeg
 (post-production) on a single-user Windows machine with a 6 GB GPU.
 
-**Status: M0.3 (source and documentation only; awaiting review).** M0.1 laid the foundation, M0.2 added
-configuration and the registry, M0.3 added the domain model and state definitions (`src/studio/domain/`,
-`docs/domain-model.md`, ADR-0010 proposed). Nothing is installed, no environment exists, and **no code
-has been executed, type-checked, linted or tested**. M0.4 has not started. Every resource requirement is
-currently unknown, so no binding is admissible. `prod` is disabled. ADR-0008 and ADR-0009 are **Proposed,
-awaiting approval**; ADR-0001..0007 are accepted and unchanged. See `docs/architecture.md`, `docs/adr/` and
-the open items in `docs/adr/0008-configuration-and-registry-design.md`.
+## Status
+- **M0.3a part 1** (canonical form v2, fingerprints, identity fields, recovery rules, crash-loop breaker) and the
+  **configuration and registry work** (guard hardening, test-settings isolation, registry recovery fields,
+  breaker configuration) are merged into `main`.
+- **M0.3a part 2** (Slot/SlotBinding, approvals and invalidation) is in progress. `docs/domain-model.md` is
+  updated after it.
+- Tests are under `tests/` and run in the shared development environment (below).
+- The Git baseline exists, with a private remote.
+- No engine integration, persistence or scheduler exists yet, and M0.4 has not started. Resource requirements
+  are unknown, so no shipped binding is statically compatible. `prod` is disabled.
+- ADR-0001..0007 are accepted. ADR-0008 is partially accepted. ADR-0009, ADR-0010 and ADR-0011 are
+  **proposed, awaiting approval**. See `docs/adr/README.md` and `docs/architecture.md`.
 
 ## Layout (current)
 ```
-pyproject.toml          dependency declarations (Python 3.12, no torch, no lockfile yet)
+pyproject.toml          project and dependency declarations (Python 3.12, no torch)
+requirements/           dev.lock.txt: exact versions of the shared development environment
 src/studio/versions.py  single schema version
-src/studio/config/      settings, paths, pinned namespaces, access policy, real-path guard, hardware profile, checks (M0.2)
-src/studio/registry/    engine/model/binding schema, loader, validator, settings-bound admission check (M0.2)
-src/studio/domain/      stdlib-only entities, state tables, recovery rules, canonical form, snapshot validation (M0.3)
-config/                 studio.toml, studio.test.toml, hardware/, registry/{engines,models,bindings}/ (M0.2)
-docs/                   architecture.md, configuration.md, registry.md, security-model.md, domain-model.md, adr/ (0001-0010)
+src/studio/config/      settings, paths, pinned namespaces, access policy, real-path guard, hardware profile, checks
+src/studio/registry/    engine/model/binding schema, loader, static compatibility checks
+src/studio/domain/      stdlib-only entities, state tables, recovery rules, breaker, canonical form, fingerprints, validation
+config/                 studio.toml, studio.test.toml, hardware/, registry/{engines,models,bindings}/
+tests/                  config, registry and domain tests
+docs/                   architecture.md, configuration.md, registry.md, security-model.md, domain-model.md, adr/, design/
 ```
-Not yet present (later milestones): `workflows/`, `tests/`, and the packages
+Not yet present (later milestones): `workflows/` and the packages
 `src/studio/{core,persistence,engines,resources,scheduler,workflows,assets,qc,audio,post,review,plan,cli}`.
 The wheel does not ship `config/`; an installed package must set `STUDIO_CONFIG_DIR`.
 
+## Development environment
+One shared, torch-free environment for every worktree: `E:\AI_VIDEO_STUDIO\envs\studio-dev` (Python 3.12). The
+project is not installed into it; tools run with `PYTHONPATH=src`. The commands, and when they may be run, are
+in `CLAUDE.md`.
+
 ## Authorization model
-Work proceeds in explicitly granted levels (A0 design ... A8 VCS/destructive). M0.1 and M0.2 were A1
-(author code and docs under this folder only): no venv, installs, execution, tests, network, Git, or
-changes to ComfyUI/LTX.
+Work follows an operator's brief, one bounded task per session, in a stated work mode (read-only, design-only,
+implementation or review). Authorization levels are **not granted by default**; each brief grants them per task:
+
+| Level | Covers |
+|---|---|
+| A1 | author source and docs |
+| A2 | environment: venv creation, package installation, tooling changes |
+| A3 | offline checks: lint, type check, tests with fakes, read-only doctor checks |
+| A4 | database and data writes |
+| A5 | engine control without inference |
+| A6 | GPU inference |
+| A7 | benchmarking |
+| A8 | version control and destructive operations |
+
+`CLAUDE.md` holds the full rules.
 
 ## Hard rules
 - ComfyUI is externally managed; the studio never starts, stops or reconfigures it.
