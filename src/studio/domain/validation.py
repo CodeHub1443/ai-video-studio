@@ -4,8 +4,9 @@
 ``ValidationIssue`` values (it does not stop at the first and never raises for content problems). Field-level
 rules live in each entity's constructor; this module checks what needs several entities at once.
 
-Pure: no persistence, no execution, no clock, no I/O. Rules about *policy* (what an unknown license blocks,
-who may approve what) are intentionally absent; see ADR-0010 for the open items.
+Pure: no persistence, no execution, no clock, no I/O. Slot structure is checked by studio.domain.slots and
+called from here. Of the approval rules, only the authority rules of design D.3 are enforced; what a policy
+permits and what unknown rights block are not decided here (ADR-0010 U-1, U-5).
 """
 
 from __future__ import annotations

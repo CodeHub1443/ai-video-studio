@@ -479,7 +479,8 @@ class Take:
     Infrastructure retries and resume happen *inside* a take (new attempts); creative regeneration, resource
     adaptation and reproduction each create a *new* take that points at its ``source_take_id`` (see
     ``studio.domain.recovery``). A reproduction records whether it is ``exact`` (same task fingerprint, both
-    complete) or only the same creative identity and seed.
+    complete) or only the same creative identity and seed. An adapted take names what was adapted
+    (``adapted_keys``).
     """
 
     take_id: TakeId

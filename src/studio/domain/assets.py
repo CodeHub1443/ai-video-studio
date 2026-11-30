@@ -7,8 +7,8 @@ Concept map (docs/architecture.md section 6, ADR-0006):
 * ``LineageEdge``   append-only parent/child relation between versions.
 * ``AssetRef``      how production and workflow specs point at assets (optionally pinned to a version).
 
-Not here: Slot/SlotBinding (a later milestone), object-store layout, ingestion, file access. Digests of
-specs live in studio.domain.fingerprint.
+Not here: object-store layout, ingestion, file access. Slots and slot bindings (what occupies a production
+position) live in studio.domain.slots; digests of specs live in studio.domain.fingerprint.
 Where an object lives on disk is a persistence concern and is deliberately not derivable from this module.
 """
 

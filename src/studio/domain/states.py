@@ -10,7 +10,7 @@ Provenance of the vocabularies:
   errors block export"). They are NOT approved and may change.
 
 ``check_table_integrity`` verifies a table against its enum (every state has a row, every target is a state,
-all states reachable from the initial one). It is a pure function meant for the first authorized test run; it is
+all states reachable from the initial one). It is a pure function that the tests call (check_all_tables); it is
 deliberately not executed at import time.
 """
 
@@ -37,7 +37,7 @@ class ShotState(StrEnum):
     READY = "ready"  # spec complete, no take in flight
     GENERATING = "generating"  # at least one take planned or generating
     IN_REVIEW = "in_review"  # at least one take produced, awaiting a decision
-    APPROVED = "approved"  # the selected take is approved
+    APPROVED = "approved"  # every required output slot has an approved selection
     CANCELED = "canceled"
 
 
@@ -79,7 +79,7 @@ class ApprovalState(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
-    STALE = "stale"  # the approved/rejected subject was superseded (e.g. by plan apply)
+    STALE = "stale"  # what was pending or approved no longer applies (invalidation.py)
     CANCELED = "canceled"
 
 
@@ -392,7 +392,7 @@ RESOLVED_REQUIRED_JOB_STATES: frozenset[JobState] = frozenset(
 
 
 def check_all_tables() -> tuple[ValidationIssue, ...]:
-    """Integrity check of every table (pure; intended for the first authorized test run)."""
+    """Integrity check of every table (pure; not run at import time)."""
     issues: list[ValidationIssue] = []
     for table, enum_cls in ALL_TABLES.values():
         issues.extend(check_table_integrity(table, enum_cls))

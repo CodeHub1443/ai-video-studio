@@ -16,6 +16,15 @@ import studio.domain as domain
 DOMAIN_DIR = Path(__file__).resolve().parents[2] / "src" / "studio" / "domain"
 BUDGET_FIELD = re.compile(r"^max_|budget|retries$")
 BUDGET_NAME = re.compile(r"(?i)default.*(retr|resum|budget)|(retr|resum|budget).*default")
+# Slot size limits (design A.3), not recovery budgets: listed one by one so that the pattern stays broad.
+SLOT_LIMITS = frozenset(
+    {
+        "Slot.max_items",
+        "SlotConstraints.max_width",
+        "SlotConstraints.max_height",
+        "SlotConstraints.max_duration_ms",
+    }
+)
 
 
 def _modules() -> list[tuple[Path, ast.Module]]:
@@ -80,7 +89,7 @@ def test_budget_fields_have_no_default() -> None:
         if not (isinstance(cls, type) and dataclasses.is_dataclass(cls)):
             continue
         for f in dataclasses.fields(cls):
-            if BUDGET_FIELD.search(f.name):
+            if BUDGET_FIELD.search(f.name) and f"{cls.__name__}.{f.name}" not in SLOT_LIMITS:
                 checked.append(f"{cls.__name__}.{f.name}")
                 assert f.default is dataclasses.MISSING, f"{cls.__name__}.{f.name}"
                 assert f.default_factory is dataclasses.MISSING, f"{cls.__name__}.{f.name}"
