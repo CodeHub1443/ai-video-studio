@@ -14,6 +14,7 @@ Where an object lives on disk is a persistence concern and is deliberately not d
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -104,14 +105,20 @@ class MediaMetadata:
                 fail("metadata.range", f"metadata.{name}", "must be an integer >= 1")
         for name in ("duration_s", "fps"):
             value = getattr(self, name)
+            # The upper bound rejects infinity (and an integer no float can hold); NaN fails any comparison.
             if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not 0 < value <= sys.float_info.max
             ):
-                fail("metadata.range", f"metadata.{name}", "must be a number > 0")
+                fail("metadata.range", f"metadata.{name}", "must be a finite number > 0")
         _set(self, "extra", freeze_params(self.extra, "metadata.extra"))
 
 
 _VISUAL = frozenset({MediaType.IMAGE, MediaType.VIDEO, MediaType.MASK})
+
+# Media types whose metadata cannot carry audio fields.
+NO_AUDIO_MEDIA = frozenset({MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE})
 
 
 def check_metadata_for(
@@ -139,7 +146,7 @@ def check_metadata_for(
         metadata.fps is not None or metadata.frame_count is not None
     ):
         bad("metadata.irrelevant", f"fps/frame_count do not apply to {media_type}")
-    if media_type in (MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE) and (
+    if media_type in NO_AUDIO_MEDIA and (
         metadata.audio_channels is not None or metadata.sample_rate_hz is not None
     ):
         bad("metadata.irrelevant", f"audio fields do not apply to {media_type}")

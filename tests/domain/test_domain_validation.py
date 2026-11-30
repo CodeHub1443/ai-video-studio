@@ -17,6 +17,7 @@ from studio.domain.assets import (
     ProvenanceOrigin,
     check_metadata_for,
 )
+from studio.domain.errors import DomainValidationError
 from studio.domain.fingerprint import Fingerprint, FingerprintKind
 from studio.domain.production import CreativeSpec, Project
 from studio.domain.recovery import AttemptEndCause, AttemptInitiator, RecoveryPolicySnapshot
@@ -217,6 +218,26 @@ def test_provenance_identity_matches_the_job() -> None:
 def test_text_has_no_frame_rate_or_frames(kw: dict[str, Any]) -> None:
     found = check_metadata_for(MediaType.TEXT, MediaMetadata(**kw))
     assert [i.code for i in found] == ["metadata.irrelevant"]
+
+
+@pytest.mark.parametrize("name", ["duration_s", "fps"])
+@pytest.mark.parametrize(
+    "value",
+    [float("inf"), float("-inf"), float("nan"), 10**400],
+    ids=["inf", "-inf", "nan", "beyond-float"],
+)
+def test_probed_numbers_are_finite(name: str, value: float) -> None:
+    kw: dict[str, Any] = {name: value}
+    with pytest.raises(DomainValidationError) as err:
+        MediaMetadata(**kw)
+    assert err.value.issues[0].code == "metadata.range"
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+def test_extra_probe_numbers_are_finite(value: float) -> None:
+    with pytest.raises(DomainValidationError) as err:
+        MediaMetadata(extra={"loudness": value})
+    assert err.value.issues[0].code == "canonical.non_finite"
 
 
 def test_timed_text_may_have_a_duration() -> None:

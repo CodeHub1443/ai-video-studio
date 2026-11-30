@@ -22,7 +22,7 @@ from enum import StrEnum
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
-from studio.domain.assets import Asset, AssetVersion, ProvenanceOrigin
+from studio.domain.assets import NO_AUDIO_MEDIA, Asset, AssetVersion, ProvenanceOrigin
 from studio.domain.errors import ValidationIssue, fail
 from studio.domain.graph import topological_order
 from studio.domain.ids import (
@@ -54,9 +54,6 @@ if TYPE_CHECKING:
 FPS_MATCH_TOLERANCE = Fraction(1, 1000)
 """How far a probed frame rate (a float such as 23.976) may be from a slot's rational rate (24000/1001) and
 still be the same rate. A representation tolerance, not a resource threshold."""
-
-# Media types that cannot carry audio: ``needs_audio=False`` holds for them without probe data.
-_NO_AUDIO_MEDIA = frozenset({MediaType.IMAGE, MediaType.MASK, MediaType.TEXT})
 
 
 def _set(obj: object, name: str, value: Any) -> None:
@@ -103,7 +100,11 @@ class SlotLinkRelation(StrEnum):
 @dataclass(frozen=True, kw_only=True)
 class SlotConstraints:
     """What a bound version must satisfy. Every constraint is optional; a constraint whose probe metadata is
-    unknown is never assumed to pass."""
+    unknown is never assumed to pass.
+
+    ``needs_audio`` (R-15): ``None`` is no constraint; ``True`` requires audio and fits only a slot whose media
+    type can carry it (``slot.audio_media``); ``False`` says audio is not required and is always satisfied, with
+    or without audio."""
 
     min_width: int | None = None
     max_width: int | None = None
@@ -163,6 +164,12 @@ class Slot:
             self.cardinality is not Cardinality.ORDERED_MANY or not _is_positive(self.max_items)
         ):
             fail("slot.max_items", "slot.max_items", "an integer >= 1, for ordered_many only")
+        if self.constraints.needs_audio and self.media_type in NO_AUDIO_MEDIA:
+            fail(
+                "slot.audio_media",
+                "slot.constraints.needs_audio",
+                f"a {self.media_type} slot cannot require audio",
+            )
 
     @property
     def definition(self) -> tuple[MediaType, SlotConstraints]:
@@ -236,9 +243,7 @@ class SlotLink:
 # ---------------------------------------------------------------- compatibility and continuity
 
 
-def _constraint_findings(
-    slot: Slot, media_type: MediaType | None, version: AssetVersion
-) -> tuple[list[str], list[str]]:
+def _constraint_findings(slot: Slot, version: AssetVersion) -> tuple[list[str], list[str]]:
     """Names of the violated constraints and of those the probe metadata cannot decide."""
     c, m = slot.constraints, version.metadata
     bad: list[str] = []
@@ -292,12 +297,9 @@ def _constraint_findings(
             rate is not None,
             rate is not None and abs(rate - Fraction(c.fps.num, c.fps.den)) <= FPS_MATCH_TOLERANCE,
         )
-    if c.needs_audio is not None:
-        if media_type in _NO_AUDIO_MEDIA:
-            judge("needs_audio", True, not c.needs_audio)
-        else:
-            # An absent channel count means "not probed", never "silent".
-            judge("needs_audio", m.audio_channels is not None, c.needs_audio)
+    if c.needs_audio:
+        # An absent channel count means "not probed", never "silent"; a known one is at least 1.
+        judge("needs_audio", m.audio_channels is not None, True)
     return bad, unknown
 
 
@@ -306,7 +308,7 @@ def slot_compatibility(slot: Slot, asset: Asset, version: AssetVersion) -> bool 
     The input of invalidation row 19 (``studio.domain.invalidation``)."""
     if asset.media_type is not slot.media_type:
         return False
-    bad, unknown = _constraint_findings(slot, asset.media_type, version)
+    bad, unknown = _constraint_findings(slot, version)
     if bad:
         return False
     return None if unknown else True
@@ -528,7 +530,8 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
 
 
 def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
-    """Numbering, supersession and positions of each slot's bindings."""
+    """Numbering, supersession and positions of each slot's bindings. Cardinality and positions are judged for
+    ACTIVE bindings only: a slot may be redefined later, and history is not re-judged (PD-8)."""
     slots = {x.slot_id: x for x in s.slots}
     by_id = {x.slot_binding_id: x for x in s.slot_bindings}
     histories: dict[str, list[SlotBinding]] = defaultdict(list)
@@ -549,7 +552,8 @@ def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
         ordered = slot.cardinality is Cardinality.ORDERED_MANY
         for bound in sorted(history, key=lambda b: b.sequence):
             path = f"slot_bindings[{bound.slot_binding_id}]"
-            if (bound.position is not None) != ordered:
+            live = bound.state is SlotBindingState.ACTIVE
+            if live and (bound.position is not None) != ordered:
                 _issue(issues, "slot.position_gap", path, "a position belongs to ordered_many only")
             if bound.state is SlotBindingState.SUPERSEDED and not successors[bound.slot_binding_id]:
                 _issue(issues, "slot.supersession", path, "superseded without a successor")
@@ -564,9 +568,9 @@ def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 continue
             # A single slot supersedes the previous entry; reordering may reach further back.
             in_order = (
-                target.sequence < bound.sequence
-                if ordered
-                else target.sequence == bound.sequence - 1
+                target.sequence == bound.sequence - 1
+                if live and not ordered
+                else target.sequence < bound.sequence
             )
             if (
                 target.slot_id != slot_id
@@ -582,6 +586,13 @@ def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
         if not ordered:
             if len(active) > 1:
                 _issue(issues, "slot.duplicate_binding", where, "more than one active binding")
+            elif active and active[0].sequence != max(b.sequence for b in history):
+                _issue(
+                    issues,
+                    "slot.active_not_latest",
+                    where,
+                    "the active binding of a single slot is its latest one",
+                )
             continue
         positions = [b.position for b in active if b.position is not None]
         if len(positions) == len(active) and sorted(positions) != list(range(1, len(active) + 1)):
@@ -681,7 +692,6 @@ def check_slot_readiness(
     before it is generated: its output is naturally still empty). Not an integrity check."""
     issues: list[ValidationIssue] = []
     versions = {x.version_id: x for x in snapshot.asset_versions}
-    assets = {x.asset_id: x for x in snapshot.assets}
     selected = approved_selections(snapshot)
     for slot in snapshot.slots:
         if (
@@ -708,9 +718,7 @@ def check_slot_readiness(
                 _issue(issues, "slot.version_unavailable", where, f"the version is {state}")
             if version is None:
                 continue
-            asset = assets.get(version.asset_id)
-            media_type = None if asset is None else asset.media_type
-            bad, unknown = _constraint_findings(slot, media_type, version)
+            bad, unknown = _constraint_findings(slot, version)
             if bad:
                 _issue(issues, "slot.constraint_mismatch", where, f"violates {', '.join(bad)}")
             if unknown:

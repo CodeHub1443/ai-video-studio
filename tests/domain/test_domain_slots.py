@@ -483,6 +483,54 @@ def test_positions_belong_to_ordered_many_only() -> None:
     assert _chain(binding(), slots=(slot(cardinality=MANY),)) == ["slot.position_gap"]
 
 
+def test_history_outlives_a_change_of_cardinality() -> None:
+    """PD-8: the slot may be redefined later; only its ACTIVE bindings are judged against it."""
+    one, many = (slot(),), (slot(cardinality=MANY),)
+    single = (
+        binding(state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, state=WITHDRAWN, supersedes_slot_binding_id="sb_1"),
+    )
+    assert _chain(*single, slots=one) == []
+    assert _chain(*single, slots=many) == []
+    # a live binding is judged as the slot now reads
+    live = (*single, binding("sb_3", "ver_3", sequence=3))
+    assert _chain(*live, slots=one) == []
+    assert _chain(*live, slots=many) == ["slot.position_gap"]
+
+    # the other way round: a reordered collection that was then emptied
+    reordered = (
+        binding(position=1, state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, position=2, state=WITHDRAWN),
+        binding(
+            "sb_3",
+            "ver_1",
+            sequence=3,
+            position=1,
+            state=WITHDRAWN,
+            supersedes_slot_binding_id="sb_1",
+        ),
+    )
+    assert _chain(*reordered, slots=many) == []
+    assert _chain(*reordered, slots=one) == []
+    # whatever the cardinality, a binding never supersedes a later one
+    backwards = (
+        binding(state=WITHDRAWN, supersedes_slot_binding_id="sb_2"),
+        binding("sb_2", "ver_2", sequence=2, state=SUPERSEDED),
+    )
+    for slots in (one, many):
+        assert _chain(*backwards, slots=slots) == ["slot.supersession"]
+
+
+def test_the_active_binding_of_a_single_slot_is_its_latest() -> None:
+    rows = (binding(), binding("sb_2", "ver_2", sequence=2, state=WITHDRAWN))
+    assert _chain(*rows) == ["slot.active_not_latest"]
+    ordered = (
+        binding(position=1),
+        binding("sb_2", "ver_2", sequence=2, position=2, state=WITHDRAWN),
+    )
+    assert _chain(*ordered, slots=(slot(cardinality=MANY),)) == []
+
+
 def test_a_retired_slot_holds_no_active_binding() -> None:
     slots = (slot(), slot("slot_b", role="alt", state=SlotState.RETIRED))
     active = binding(slot_id="slot_b")
@@ -1010,12 +1058,9 @@ def _constrained(constraints: SlotConstraints, metadata: MediaMetadata) -> list[
         (SlotConstraints(min_duration_ms=1), MediaMetadata(), ["slot.constraint_unknown"]),
         (SlotConstraints(needs_audio=True), MediaMetadata(audio_channels=2), []),
         (SlotConstraints(needs_audio=True), MediaMetadata(), ["slot.constraint_unknown"]),
-        (
-            SlotConstraints(needs_audio=False),
-            MediaMetadata(audio_channels=1),
-            ["slot.constraint_mismatch"],
-        ),
-        (SlotConstraints(needs_audio=False), MediaMetadata(), ["slot.constraint_unknown"]),
+        (SlotConstraints(needs_audio=False), MediaMetadata(audio_channels=1), []),  # R-15
+        (SlotConstraints(needs_audio=False), MediaMetadata(), []),
+        (SlotConstraints(needs_audio=None), MediaMetadata(), []),
         (SlotConstraints(fps=Rational(24)), MediaMetadata(), ["slot.constraint_unknown"]),
     ],
 )
@@ -1043,3 +1088,31 @@ def test_slot_compatibility_is_true_false_or_unknown() -> None:
     assert slot_compatibility(slot(media_type=MediaType.AUDIO), video, wide) is False
     silent_image = start_frame(constraints=SlotConstraints(needs_audio=False))
     assert slot_compatibility(silent_image, asset("ver_1", MediaType.IMAGE), version()) is True
+
+
+@pytest.mark.parametrize("metadata", [MediaMetadata(), MediaMetadata(audio_channels=2)])
+def test_audio_that_is_not_required_is_always_compatible(metadata: MediaMetadata) -> None:
+    """R-15: False is "not required", never "must be silent"."""
+    clip = version(metadata=metadata)
+    optional = slot(constraints=SlotConstraints(needs_audio=False))
+    assert slot_compatibility(optional, asset("ver_1"), clip) is True
+    required = slot(constraints=SlotConstraints(needs_audio=True))
+    expected = None if metadata.audio_channels is None else True
+    assert slot_compatibility(required, asset("ver_1"), clip) is expected
+
+
+@pytest.mark.parametrize(
+    "media_type", [MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE]
+)
+def test_a_slot_that_cannot_carry_audio_cannot_require_it(media_type: MediaType) -> None:
+    with pytest.raises(DomainValidationError) as err:
+        slot(media_type=media_type, constraints=SlotConstraints(needs_audio=True))
+    assert _code(err) == "slot.audio_media"
+    silent = slot(media_type=media_type, constraints=SlotConstraints(needs_audio=False))
+    assert slot_compatibility(silent, asset("ver_1", media_type), version()) is True
+
+
+@pytest.mark.parametrize("media_type", [MediaType.VIDEO, MediaType.AUDIO])
+def test_audio_and_video_slots_may_require_audio(media_type: MediaType) -> None:
+    made = slot(media_type=media_type, constraints=SlotConstraints(needs_audio=True))
+    assert made.constraints.needs_audio is True
