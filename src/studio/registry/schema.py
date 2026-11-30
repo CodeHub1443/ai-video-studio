@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from studio.config.paths import PathValidationError, validate_relative_posix
+from studio.domain.production import RESERVED_CREATIVE_KEYS, RESERVED_EXECUTION_ONLY_ALLOWED
 
 # Operation, MediaType and CommercialUse are defined ONCE, in studio.domain.vocab (ADR-0010 P-6). The
 # registry imports them (it may import the domain, never the reverse) and re-exports them from here.
@@ -51,29 +52,12 @@ RecoveryLimit = Annotated[int | None, Field(strict=True, ge=0)]
 ResumeDepthLimit = Annotated[int | None, Field(strict=True, ge=1)]
 
 # Parameter names the domain treats as first-class creative fields (they feed the creative identity).
-# Mirrors studio.domain.production.RESERVED_CREATIVE_KEYS plus the design's payload names ``capability``
-# and ``duration_ms``; kept registry-local so the registry does not depend on the domain's internals.
-RESERVED_CREATIVE_FIELDS: Final[frozenset[str]] = frozenset(
-    {
-        "operation",
-        "binding_id",
-        "capability",
-        "prompt",
-        "negative_prompt",
-        "width",
-        "height",
-        "fps",
-        "duration_s",
-        "duration_ms",
-        "seed",
-        "references",
-    }
-)
+# Defined ONCE, in studio.domain.production; this is the registry's public name for that object.
+RESERVED_CREATIVE_FIELDS: Final[frozenset[str]] = RESERVED_CREATIVE_KEYS
 # The ONLY reserved creative fields a binding may list in ``execution_only`` (user decision I-1(b), UD-6:
-# resolution and length may be adapted to resources). ``fps`` is never adaptable. Enforced by the loader.
-EXECUTION_ONLY_CREATIVE_ALLOWLIST: Final[frozenset[str]] = frozenset(
-    {"width", "height", "duration_s"}
-)
+# resolution and length may be adapted to resources). ``fps`` is never adaptable. Also defined in the
+# domain; enforced by the loader.
+EXECUTION_ONLY_CREATIVE_ALLOWLIST: Final[frozenset[str]] = RESERVED_EXECUTION_ONLY_ALLOWED
 
 
 class _Strict(BaseModel):
@@ -356,7 +340,8 @@ class BindingSpec(_Strict):
     determinism: Determinism = Determinism.NONE
     execution_only: tuple[str, ...] = Field(
         default=(),
-        description="parameter keys excluded from spec_hash (architecture section 3)",
+        description="parameter keys excluded from the creative identity hash; they still enter the "
+        "task fingerprint (architecture section 3)",
     )
     managed_environment: tuple[EnvVarName, ...] = Field(
         default=(),
