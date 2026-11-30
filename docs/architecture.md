@@ -26,8 +26,8 @@ Human approval gates never hold a lease. Independent branches proceed while gate
 ## 3. Engine contract
 Minimal common surface: `capabilities`, `prepare`, `requirements`, `execute`. Lifecycle is expressed by
 optional mixins: `ResidentService` (ComfyUI), `EphemeralProcess` (LTX, workers), `MediaTool` (FFmpeg),
-`Resumable`, `Previewable`. Task parameters are split into **creative** (fingerprinted into `spec_hash`)
-and **execution-only** (not fingerprinted).
+`Resumable`, `Previewable`. Task parameters are split into **creative** (part of the creative identity,
+`identity_hash`) and **execution-only** (not part of it; still covered by the `task_fingerprint`).
 
 ## 4. GPU lifecycle
 States: `GPU_UNKNOWN`, `GPU_IDLE`, `GPU_RELEASING`, `GPU_RELEASED` (10 s verdict), `GPU_LEASED`,
@@ -64,10 +64,27 @@ admit(E, task)  iff  S1.free_min_over_window  >=  need_vram(E, task) + new_conte
 ## 5. Scheduler and retries
 Job states: `QUEUED, BLOCKED, READY, WAITING_RESOURCES, RUNNING, INGESTING, SUCCEEDED, RETRY_PENDING,
 FAILED, CANCELED, INTERRUPTED`. Gates are DAG nodes passed by humans or pre-authorized QC policy.
-Retry taxonomy: infrastructure retry (same seed and creative params, same `spec_hash`, max 2), resume
-(reuse a matching stage-1 artifact), resource adaptation (new job, needs approval; preview tier may be
+Retry taxonomy: infrastructure retry (same seed and creative params, same `identity_hash`), resume
+(reuse a matching stage-1 artifact), resource adaptation (new take and job, needs approval; preview tier may be
 pre-authorized), creative regeneration (new take), reproduction. The resolved task and seed are persisted
 before the first attempt.
+
+### 5.1 Recovery limits and the crash-loop breaker
+The M0.3 shared budget for retries and resumes was rejected (UD-4). Its replacement (UD-7, as amended) is
+implemented as **pure domain rules only** (`studio.domain.recovery`, `breaker`, `validation`): no scheduler or
+persistence exists yet. Details and planner rulings are in
+[ADR-0011](adr/0011-slots-fingerprints-recovery.md) (**proposed**).
+- Retries and resumes have **separate limits** from a binding or engine policy, copied onto each job as a
+  snapshot. There is no default: an unset limit means that kind is never automatic.
+- Engine-side failures consume the budget. `STUDIO_PROCESS` and `HOST_RESTART` interruptions of a started
+  attempt consume none but count toward the breaker. `USER_STOP` does neither and is never followed
+  automatically: only a human `MANUAL_RESTART`.
+- Used counts are derived from attempt rows, not kept in a counter.
+- The breaker's `K` and window come from configuration (configuration.md); unset values fail closed. A `RESET`
+  event must name a person (`BreakerEvent`), and nothing resets with time.
+- Startup marking (`startup_interruptions`) computes which live attempts become `INTERRUPTED`. Running it again
+  finds nothing **only if** all of one boot's transitions are persisted atomically (R-12). That persistence does
+  not exist yet, so idempotency is a requirement on it, not a guarantee today.
 
 ## 6. Assets
 Per-project, content-addressed, immutable objects (SHA-256). Atomic staged ingest, then a single DB
