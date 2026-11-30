@@ -2,12 +2,13 @@
 
 Code: `src/studio/config/`. Data: `config/studio.toml`, `config/studio.<env>.toml`,
 `config/hardware/<profile>.toml`. Security rationale: `docs/security-model.md`. Approval status of each
-design point: `docs/adr/0008-configuration-and-registry-design.md` (Proposed).
+design point: `docs/adr/0008-configuration-and-registry-design.md` (partially accepted: D-1..D-8 and
+A-1..A-6 accepted; P-1..P-14 and the open items proposed).
 
 ## Principles
 - **Constructing settings does not touch studio data.** It validates values lexically. It never stats a
   studio path, creates a directory, opens a socket or imports an engine. (It does read the small config
-  TOML files.)
+  TOML files; for `env=test` that includes the base files used to protect the real roots, below.)
 - **Checking the environment is separate** (`check_environment`): read-only stats, returns issues.
 - **Three classes of location.** Studio-writable roots; `assets_root` as read-only originals; external
   roots (ComfyUI, LTX, models) that the studio only reads. ComfyUI and LTX write only to namespaces that are
@@ -44,10 +45,23 @@ StudioSettings(
 `STUDIO_CONFIG_DIR` should name a config folder (the repository's or a temporary copy). `test_sandbox_root`
 is rejected outside `env=test`. 8.3 short names in the sandbox path are rejected: use long names.
 
+### What the test sandbox may not overlap
+The sandbox must be at least two levels below its drive root and may not overlap any of:
+- the built-in real locations (workspace, LTX repository, LTX weights) and the pinned `E:\AI-Data`;
+- every `[paths]` location, defaults included, of the **source checkout's** `config/studio.toml`, which is
+  found without reading `STUDIO_CONFIG_DIR`;
+- the same for the `studio.toml` in `STUDIO_CONFIG_DIR`, when that is a different file.
+
+So pointing `STUDIO_CONFIG_DIR` elsewhere can add protected roots but never removes the checkout's. Overlays,
+`STUDIO_*` path variables and constructor arguments cannot shrink the set. A base file that does not exist
+adds nothing. A base file that exists but cannot be read, parsed or validated fails closed: test settings are
+refused. An installed package has no checkout file.
+
 ## Sources and precedence (highest first)
 Init kwargs; `STUDIO_*` variables (nested `__`, e.g. `STUDIO_PATHS__WORKSPACE_ROOT`); `studio.<env>.toml`;
 `studio.toml`; built-in defaults. Unknown keys are rejected. `get_settings()` caches; call
-`get_settings.cache_clear()` after changing the environment.
+`get_settings.cache_clear()` after changing the environment. `[recovery.breaker]` is the exception to this
+order (see its own section below).
 
 ## Structure
 | Section | Content |
@@ -57,10 +71,33 @@ Init kwargs; `STUDIO_*` variables (nested `__`, e.g. `STUDIO_PATHS__WORKSPACE_RO
 | `[comfyui]` | `host` (loopback unless `allow_remote`), `port`, `client_id_prefix`, `request_timeout_s` |
 | `[ltx]` | `render_script` |
 | `[ffmpeg]` | executable names or absolute paths |
+| `[recovery.breaker]` | `k`, `window_s`, `provisional` (next section) |
 
 Removed (now pinned): `studio_outputs_subdir`, `comfyui.output_subdir`, `ltx.studio_category`, `ltx.name_prefix`.
 Defaults: roots derive from `workspace_root` (`E:\AI_VIDEO_STUDIO`); `ltx_repo` `E:\Dev\ltx25-igpu-streaming`
 with `.venv\Scripts\python.exe`; `ltx_models` `E:\AI-Data\LTX25`.
+
+## `[recovery.breaker]`: crash-loop breaker thresholds
+`k` counted interrupts within `window_s` seconds trip the breaker (UD-7; the rules are summarised in
+architecture.md section 5).
+
+| key | type | code default | `config/studio.toml` |
+|---|---|---|---|
+| `k` | integer >= 1 | none | `3` |
+| `window_s` | integer > 0 (seconds) | none | `1800` |
+| `provisional` | boolean | `true` | `true` |
+
+- **3 and 1800 are provisional, not calibrated** (I-8).
+- **No code defaults for `k` and `window_s`.** An unset value is `None`. The domain's `breaker_verdict` then
+  fails closed: an unset `k` behaves as 1, and an unset `window_s` means an unbounded window (every counted
+  interrupt since the last reset). Nothing on `main` passes these settings to the breaker yet.
+- **Strict integers.** Floats, strings and booleans are rejected for `k` and `window_s`.
+- **Settable only in the base `studio.toml`** (R-8), the file in the config folder. Constructor arguments are
+  also accepted.
+- **Anything else is a settings error**, in every environment; construction raises:
+  - an environment variable named `STUDIO_RECOVERY`, or one whose name starts with `STUDIO_RECOVERY__`
+    (compared case-insensitively). The error names the variables, never their values;
+  - a `recovery` table in the overlay `studio.<env>.toml`.
 
 ## Validation (construction time)
 - every configured path is absolute on a lettered drive and passes segment hardening;
@@ -82,8 +119,8 @@ Missing config folder, external directories/files and hardware profile are error
 ## Hardware profile
 `config/hardware/rtx3050-6gb.toml`: ADR-0007 thresholds, **provisional** (not calibrated); `provisional = false`
 needs a `calibration_ref`. `system_ram_gb` and `commit_limit_gb` are unset (unknown), so under the
-unknown-never-passes rule no binding is admissible against this profile yet. The profile used for admission
-is always the one named by `StudioSettings.hardware_profile`.
+unknown-never-passes rule no binding is statically compatible with this profile yet. The profile used by the
+check is always the one named by `StudioSettings.hardware_profile`.
 
 ## Open items
 See `docs/adr/0008-configuration-and-registry-design.md` (U-1 ...).
