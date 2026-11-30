@@ -20,6 +20,7 @@ from studio.domain.production import (
     check_adapted_keys,
 )
 from studio.domain.recovery import AttemptInitiator, RecoveryPolicySnapshot, TakeOrigin
+from studio.domain.slots import Slot, SlotDirection, SlotOwnerKind
 from studio.domain.states import (
     APPROVAL_TRANSITIONS,
     ApprovalState,
@@ -28,7 +29,7 @@ from studio.domain.states import (
     TakeState,
 )
 from studio.domain.validation import DomainSnapshot, validate_snapshot
-from studio.domain.vocab import Operation
+from studio.domain.vocab import MediaType, Operation
 from studio.domain.workflow import (
     _PURPOSE_SUBJECTS,
     Approval,
@@ -233,6 +234,21 @@ def adapted(**kw: Any) -> Take:
     return take("take_2", 2, **base)
 
 
+def output_slot() -> Slot:
+    """Every shot needs an output slot (design A.4)."""
+    base: dict[str, Any] = {
+        "slot_id": "slot_out",
+        "project_id": "proj_1",
+        "owner_kind": SlotOwnerKind.SHOT,
+        "owner_id": "shot_1",
+        "role": "main",
+        "direction": SlotDirection.OUTPUT,
+        "media_type": MediaType.IMAGE,
+        "required": True,
+    }
+    return Slot(**base)
+
+
 def codes(**parts: Any) -> list[str]:
     project: dict[str, Any] = {"project_id": "proj_1", "slug": "p", "title": "T"}
     scene: dict[str, Any] = {
@@ -249,7 +265,11 @@ def codes(**parts: Any) -> list[str]:
         "creative": creative(),
     }
     snapshot = DomainSnapshot(
-        project=Project(**project), scenes=(Scene(**scene),), shots=(Shot(**shot),), **parts
+        project=Project(**project),
+        scenes=(Scene(**scene),),
+        shots=(Shot(**shot),),
+        slots=(output_slot(),),
+        **parts,
     )
     return [i.code for i in validate_snapshot(snapshot)]
 

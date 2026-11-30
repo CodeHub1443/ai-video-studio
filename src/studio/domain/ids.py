@@ -19,6 +19,8 @@ JobId = NewType("JobId", str)
 AttemptId = NewType("AttemptId", str)
 GateId = NewType("GateId", str)
 ApprovalId = NewType("ApprovalId", str)
+SlotId = NewType("SlotId", str)
+SlotBindingId = NewType("SlotBindingId", str)
 BreakerEventId = NewType("BreakerEventId", str)
 
 # Entity ids: ASCII, start alphanumeric, no separators that could be mistaken for paths.

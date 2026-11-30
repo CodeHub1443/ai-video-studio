@@ -38,6 +38,16 @@ from studio.domain.recovery import (
     resumes_used,
     retries_used,
 )
+from studio.domain.slots import (
+    Slot,
+    SlotBinding,
+    SlotDirection,
+    SlotLink,
+    SlotOwnerKind,
+    SlotState,
+    approved_selections,
+    check_slot_structure,
+)
 from studio.domain.states import (
     ACTIVE_JOB_STATE_FOR_ATTEMPT,
     ATTEMPT_TRANSITIONS,
@@ -48,6 +58,7 @@ from studio.domain.states import (
     GateState,
     JobState,
     ShotState,
+    SlotBindingState,
     TakeState,
 )
 from studio.domain.workflow import (
@@ -82,11 +93,15 @@ class DomainSnapshot:
     gates: tuple[Gate, ...] = ()
     dependencies: tuple[Dependency, ...] = ()
     approvals: tuple[Approval, ...] = ()
+    slots: tuple[Slot, ...] = ()
+    slot_bindings: tuple[SlotBinding, ...] = ()
+    slot_links: tuple[SlotLink, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
             "scenes", "shots", "takes", "assets", "asset_versions", "lineage",
             "jobs", "attempts", "gates", "dependencies", "approvals",
+            "slots", "slot_bindings", "slot_links",
         ):  # fmt: skip
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
@@ -129,6 +144,7 @@ def validate_snapshot(snapshot: DomainSnapshot) -> tuple[ValidationIssue, ...]:
         _check_cross,
     ):
         check(snapshot, issues)
+    issues.extend(check_slot_structure(snapshot))
     return tuple(issues)
 
 
@@ -150,6 +166,8 @@ def _check_ids(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     _unique(issues, "attempts", (x.attempt_id for x in s.attempts))
     _unique(issues, "gates", (x.gate_id for x in s.gates))
     _unique(issues, "approvals", (x.approval_id for x in s.approvals))
+    _unique(issues, "slots", (x.slot_id for x in s.slots))
+    _unique(issues, "slot_bindings", (x.slot_binding_id for x in s.slot_bindings))
 
     scene_numbers: dict[str, list[int]] = defaultdict(list)
     for scene in s.scenes:
@@ -185,6 +203,7 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     assets = {x.asset_id: x for x in s.assets}
     approvals = {x.approval_id: x for x in s.approvals}
     starts = _first_starts(s)
+    selected = approved_selections(s)
 
     for scene in s.scenes:
         if scene.project_id != project_id:
@@ -195,42 +214,22 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             _issue(issues, "ref.missing", f"{where}.scene_id", f"unknown scene {shot.scene_id}")
         _check_asset_refs(issues, where, shot.creative.references, assets, versions)
         shot_takes = [t for t in s.takes if t.shot_id == shot.shot_id]
-        if shot.selected_take_id is not None:
-            selected = takes.get(shot.selected_take_id)
-            if selected is None:
-                _issue(
-                    issues,
-                    "ref.missing",
-                    f"{where}.selected_take_id",
-                    f"unknown take {shot.selected_take_id}",
-                )
-            elif selected.shot_id != shot.shot_id:
-                _issue(
-                    issues,
-                    "ref.mismatch",
-                    f"{where}.selected_take_id",
-                    "take belongs to another shot",
-                )
-            elif selected.state not in (TakeState.PRODUCED, TakeState.APPROVED):
-                _issue(
-                    issues,
-                    "state.selected_take",
-                    f"{where}.selected_take_id",
-                    f"selected take is {selected.state}",
-                )
-        if shot.state is ShotState.APPROVED:
-            selected = takes.get(shot.selected_take_id) if shot.selected_take_id else None
-            if selected is None or selected.state is not TakeState.APPROVED:
-                _issue(
-                    issues,
-                    "state.shot_approved",
-                    where,
-                    "an approved shot needs an approved selected take",
-                )
-        if shot.state is ShotState.IN_REVIEW and not any(
-            t.state in (TakeState.PRODUCED, TakeState.APPROVED) for t in shot_takes
-        ):
-            _issue(issues, "state.shot_review", where, "in review without a produced take")
+        # Design A.5. A shot filled only by imports can be APPROVED here, though the state table reaches
+        # APPROVED only through IN_REVIEW, which needs a take: known gap T-11.
+        complete = _shot_selection_complete(s, shot, takes, selected)
+        if shot.state is ShotState.APPROVED and not complete:
+            _issue(
+                issues,
+                "state.shot_approved",
+                where,
+                "an approved shot needs every required output slot filled, with an approved selection"
+                " of an approved take",
+            )
+        if shot.state is ShotState.IN_REVIEW:
+            if not any(t.state in (TakeState.PRODUCED, TakeState.APPROVED) for t in shot_takes):
+                _issue(issues, "state.shot_review", where, "in review without a produced take")
+            elif complete:
+                _issue(issues, "state.shot_review", where, "in review with a complete selection")
         if shot.state is ShotState.GENERATING and not any(
             t.state in (TakeState.PLANNED, TakeState.GENERATING) for t in shot_takes
         ):
@@ -290,6 +289,38 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                         where,
                         "adapted take progressed without an approved adaptation",
                     )
+
+
+def _shot_selection_complete(
+    s: DomainSnapshot, shot: Shot, takes: Mapping[Any, Take], selected: set[str]
+) -> bool:
+    """Every required active OUTPUT slot of the shot (at least one: never vacuously true) has active bindings,
+    each with a current selection approval and, where it names a take, an approved take."""
+    required = [
+        x
+        for x in s.slots
+        if x.owner_kind is SlotOwnerKind.SHOT
+        and x.owner_id == shot.shot_id
+        and x.direction is SlotDirection.OUTPUT
+        and x.state is SlotState.ACTIVE
+        and x.required
+    ]
+    for slot in required:
+        active = [
+            b
+            for b in s.slot_bindings
+            if b.slot_id == slot.slot_id and b.state is SlotBindingState.ACTIVE
+        ]
+        if not active:
+            return False
+        for bound in active:
+            if bound.slot_binding_id not in selected:
+                return False
+            if bound.take_id is not None:
+                take = takes.get(bound.take_id)
+                if take is None or take.state is not TakeState.APPROVED:
+                    return False
+    return bool(required)
 
 
 def _first_starts(s: DomainSnapshot) -> dict[str, datetime]:
@@ -463,6 +494,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     takes = {x.take_id: x for x in s.takes}
     versions = {x.version_id: x for x in s.asset_versions}
     approvals = {x.approval_id: x for x in s.approvals}
+    slot_bindings = {x.slot_binding_id for x in s.slot_bindings}
     attempts_by_job: dict[str, list[Attempt]] = defaultdict(list)
     for attempt in s.attempts:
         attempts_by_job[attempt.job_id].append(attempt)
@@ -611,7 +643,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             ApprovalSubjectKind.TAKE: lambda i: i in takes,
             ApprovalSubjectKind.ASSET_VERSION: lambda i: i in versions,
             ApprovalSubjectKind.GATE: lambda i: i in gates,
-            ApprovalSubjectKind.SLOT_BINDING: lambda i: False,  # no slot bindings in a snapshot yet
+            ApprovalSubjectKind.SLOT_BINDING: lambda i: i in slot_bindings,
         }
         if not exists[subject.kind](subject.subject_id):
             _issue(

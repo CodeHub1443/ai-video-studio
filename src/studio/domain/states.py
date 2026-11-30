@@ -83,6 +83,12 @@ class ApprovalState(StrEnum):
     CANCELED = "canceled"
 
 
+class SlotBindingState(StrEnum):
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"  # replaced by a later binding
+    WITHDRAWN = "withdrawn"  # unbound without a replacement
+
+
 class GateState(StrEnum):
     BLOCKED = "blocked"  # upstream not complete
     AWAITING_DECISION = "awaiting_decision"  # open; holds no GPU lease (architecture section 2)
@@ -338,6 +344,17 @@ ASSET_TRANSITIONS = _table(
     },
 )
 
+# Bindings are append-only history: a binding only ever leaves ACTIVE.
+SLOT_BINDING_TRANSITIONS = _table(
+    "slot_binding",
+    SlotBindingState.ACTIVE,
+    {
+        SlotBindingState.ACTIVE: (SlotBindingState.SUPERSEDED, SlotBindingState.WITHDRAWN),
+        SlotBindingState.SUPERSEDED: (),
+        SlotBindingState.WITHDRAWN: (),
+    },
+)
+
 ALL_TABLES: Mapping[str, tuple[TransitionTable, type[StrEnum]]] = MappingProxyType(
     {
         "project": (PROJECT_TRANSITIONS, ProjectState),
@@ -348,6 +365,7 @@ ALL_TABLES: Mapping[str, tuple[TransitionTable, type[StrEnum]]] = MappingProxyTy
         "approval": (APPROVAL_TRANSITIONS, ApprovalState),
         "gate": (GATE_TRANSITIONS, GateState),
         "asset_version": (ASSET_TRANSITIONS, AssetState),
+        "slot_binding": (SLOT_BINDING_TRANSITIONS, SlotBindingState),
     }
 )
 

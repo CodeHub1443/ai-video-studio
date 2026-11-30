@@ -455,7 +455,6 @@ class Shot:
     creative: CreativeSpec
     execution: ExecutionSpec = field(default_factory=ExecutionSpec)
     state: ShotState = ShotState.DRAFT
-    selected_take_id: TakeId | None = None
     notes: str = ""
 
     def __post_init__(self) -> None:
@@ -463,7 +462,6 @@ class Shot:
         check_id(self.scene_id, "shot.scene_id")
         _required_positive_int(self.ordinal, "shot.ordinal")
         check_text(self.title, "shot.title")
-        check_optional_id(self.selected_take_id, "shot.selected_take_id")
         check_text(self.notes, "shot.notes", allow_empty=True)
 
 
