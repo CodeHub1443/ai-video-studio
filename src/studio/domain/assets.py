@@ -133,10 +133,12 @@ def check_metadata_for(
         for name in ("duration_s", "fps", "frame_count"):
             if getattr(metadata, name) is not None:
                 bad("metadata.irrelevant", f"{name} does not apply to {media_type}")
-    if media_type is MediaType.AUDIO and (
+    # Timed text may have a duration but has no frame rate or frames. A TIMELINE is deliberately allowed all of
+    # duration_s, fps and frame_count: a timeline has a rate and a length.
+    if media_type in (MediaType.AUDIO, MediaType.TEXT) and (
         metadata.fps is not None or metadata.frame_count is not None
     ):
-        bad("metadata.irrelevant", "fps/frame_count do not apply to audio")
+        bad("metadata.irrelevant", f"fps/frame_count do not apply to {media_type}")
     if media_type in (MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE) and (
         metadata.audio_channels is not None or metadata.sample_rate_hz is not None
     ):

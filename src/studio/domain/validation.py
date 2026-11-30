@@ -461,13 +461,35 @@ def _check_assets(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                     f"{where}.provenance.attempt_id",
                     f"unknown attempt {prov.attempt_id}",
                 )
-            elif attempt.job_id != prov.job_id:
-                _issue(
-                    issues,
-                    "ref.mismatch",
-                    f"{where}.provenance.attempt_id",
-                    "attempt belongs to another job",
-                )
+            else:
+                if attempt.job_id != prov.job_id:
+                    _issue(
+                        issues,
+                        "ref.mismatch",
+                        f"{where}.provenance.attempt_id",
+                        "attempt belongs to another job",
+                    )
+                # DM-11: only a succeeded attempt has outputs, only a terminal one intermediate artifacts.
+                listed = (*attempt.output_version_ids, *attempt.artifact_version_ids)
+                if version.version_id not in listed:
+                    _issue(
+                        issues,
+                        "provenance.attempt_output",
+                        f"{where}.provenance.attempt_id",
+                        "the attempt does not list this version",
+                    )
+        producer = None if prov.job_id is None else jobs.get(prov.job_id)
+        if (
+            producer is not None
+            and prov.identity_hash is not None
+            and prov.identity_hash != producer.identity_hash
+        ):
+            _issue(
+                issues,
+                "provenance.identity_hash_mismatch",
+                f"{where}.provenance.identity_hash",
+                "differs from the producing job",
+            )
         if prov.origin is ProvenanceOrigin.DERIVED and parents_of[version.version_id] == 0:
             _issue(
                 issues,
@@ -493,6 +515,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     gates = {x.gate_id: x for x in s.gates}
     takes = {x.take_id: x for x in s.takes}
     versions = {x.version_id: x for x in s.asset_versions}
+    assets = {x.asset_id: x for x in s.assets}
     approvals = {x.approval_id: x for x in s.approvals}
     slot_bindings = {x.slot_binding_id for x in s.slot_bindings}
     attempts_by_job: dict[str, list[Attempt]] = defaultdict(list)
@@ -527,14 +550,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 seed = job.task.creative.seed
                 if seed is not None and seed != take.seed:
                     _issue(issues, "ref.seed_mismatch", where, "job and take disagree on seed")
-        for ref in job.task.creative.references:
-            if ref.version_id is not None and ref.version_id not in versions:
-                _issue(
-                    issues,
-                    "ref.missing",
-                    f"{where}.task.references[{ref.role}]",
-                    f"unknown version {ref.version_id}",
-                )
+        _check_job_inputs(issues, where, job, assets, versions)
         _check_job_attempts(
             issues, where, job, sorted(attempts_by_job.get(job.job_id, ()), key=lambda a: a.number)
         )
@@ -654,6 +670,30 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             )
 
 
+def _check_job_inputs(
+    issues: list[ValidationIssue],
+    where: str,
+    job: Job,
+    assets: Mapping[Any, Asset],
+    versions: Mapping[Any, AssetVersion],
+) -> None:
+    """The task's references: asset, version and pinned hash agree (DM-3), and past QUEUED every pinned input
+    is available. A finished job is history: retiring its input later does not invalidate it."""
+    references = job.task.creative.references
+    _check_asset_refs(issues, f"{where}.task", references, assets, versions)
+    if job.state is JobState.QUEUED or JOB_TRANSITIONS.is_terminal(job.state):
+        return
+    for ref in references:
+        version = None if ref.version_id is None else versions.get(ref.version_id)
+        if version is not None and version.state is not AssetState.AVAILABLE:
+            _issue(
+                issues,
+                "state.job_input",
+                f"{where}.task.references[{ref.role}]",
+                f"a {job.state} job reads a version that is {version.state}",
+            )
+
+
 def _check_job_attempts(
     issues: list[ValidationIssue], where: str, job: Job, ordered: list[Attempt]
 ) -> None:
@@ -684,8 +724,11 @@ def _check_job_attempts(
                 "a failure record is only for a job that failed without a failing attempt",
             )
 
-    if job.state in (JobState.QUEUED, JobState.BLOCKED) and ordered:
-        _issue(issues, "state.job_attempts", where, f"a {job.state} job has no attempts")
+    if job.state is JobState.QUEUED and ordered:
+        _issue(issues, "state.job_attempts", where, "a queued job has no attempts")
+    # READY -> BLOCKED keeps the history (DM-1), but nothing may still be running.
+    if job.state is JobState.BLOCKED and live:
+        _issue(issues, "state.job_attempts", where, "a blocked job has no live attempt")
     if JOB_TRANSITIONS.is_terminal(job.state) and live:
         _issue(issues, "state.job_attempts", where, f"a {job.state} job has a non-terminal attempt")
     if last is not None:
