@@ -161,6 +161,50 @@ def test_selection_is_a_human_decision_on_a_slot_binding() -> None:
     assert _code(err3) == "approval.subject"
 
 
+def test_a_gate_decision_is_human_only() -> None:
+    """R-17."""
+    decision = ApprovalPurpose.GATE_DECISION
+    made = approval(purpose=decision, kind=SUBJECT.GATE, authority=HUMAN)
+    assert made.authority is HUMAN
+    with pytest.raises(DomainValidationError) as err:
+        approval(purpose=decision, kind=SUBJECT.GATE, authority=POLICY)
+    assert _code(err) == "approval.gate_authority"
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("authority", "human"),
+        ("authority", "pre_authorized_policy"),
+        ("purpose", "resource_adaptation"),
+        ("state", "approved"),
+    ],
+)
+def test_the_fields_that_drive_approval_rules_are_enum_members(name: str, raw: str) -> None:
+    """A raw string would slip past the ``is`` checks, e.g. a raw purpose past the R-14 policy rule."""
+    values: dict[str, Any] = {
+        "approval_id": "apv_1",
+        "subject": ApprovalSubject(kind=SUBJECT.TAKE, subject_id="take_2"),
+        "purpose": ADAPT,
+        "state": ApprovalState.APPROVED,
+        "authority": POLICY,
+        "policy_ref": None if raw == "human" else "policy.exec_adaptation",
+        "decided_by": "ada",
+        "decided_at": T0,
+    }
+    values[name] = raw
+    with pytest.raises(DomainValidationError) as err:
+        Approval(**values)
+    assert _code(err) == f"approval.{name}"
+
+
+def test_the_approval_subject_kind_is_an_enum_member() -> None:
+    raw: Any = "take"
+    with pytest.raises(DomainValidationError) as err:
+        ApprovalSubject(kind=raw, subject_id="take_2")
+    assert _code(err) == "approval.subject.kind"
+
+
 def test_purpose_subject_table_is_read_only_and_total() -> None:
     assert set(_PURPOSE_SUBJECTS) == set(ApprovalPurpose)
     assert _PURPOSE_SUBJECTS[ApprovalPurpose.SELECTION] == {SUBJECT.SLOT_BINDING}

@@ -334,6 +334,41 @@ def test_binding_constructor_rules(kw: dict[str, Any], code: str) -> None:
     assert _code(err) == code
 
 
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("owner_kind", "shot"),
+        ("direction", "output"),
+        ("media_type", "video"),
+        ("cardinality", "ordered_many"),
+        ("state", "active"),
+    ],
+)
+def test_slot_enum_fields_are_enum_members(name: str, raw: str) -> None:
+    kw: dict[str, Any] = {name: raw}
+    with pytest.raises(DomainValidationError) as err:
+        slot(**kw)
+    assert _code(err) == f"slot.{name}"
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"), [("bound_by", "workflow"), ("bound_by", "human"), ("state", "active")]
+)
+def test_binding_enum_fields_are_enum_members(name: str, raw: str) -> None:
+    """A raw ``"workflow"`` would otherwise escape the workflow binder rules."""
+    kw: dict[str, Any] = {name: raw}
+    with pytest.raises(DomainValidationError) as err:
+        binding(**kw)
+    assert _code(err) == f"slot_binding.{name}"
+
+
+def test_link_relations_are_enum_members() -> None:
+    raw: Any = "same_content"
+    with pytest.raises(DomainValidationError) as err:
+        _link(relation=raw)
+    assert _code(err) == "slot_link.relation"
+
+
 def test_a_workflow_binds_only_continuity() -> None:
     made = binding(bound_by=SlotBinder.WORKFLOW, upstream_slot_binding_id="sb_0")
     assert made.bound_by is SlotBinder.WORKFLOW

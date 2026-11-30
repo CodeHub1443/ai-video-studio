@@ -46,7 +46,7 @@ from studio.domain.states import (
     TakeState,
 )
 from studio.domain.vocab import MediaType
-from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind
+from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind, check_enum
 
 if TYPE_CHECKING:
     from studio.domain.validation import DomainSnapshot
@@ -160,6 +160,11 @@ class Slot:
         check_id(self.project_id, "slot.project_id")
         check_id(self.owner_id, "slot.owner_id")
         check_id(self.role, "slot.role", ROLE_RE)
+        check_enum(self.owner_kind, SlotOwnerKind, "slot.owner_kind")
+        check_enum(self.direction, SlotDirection, "slot.direction")
+        check_enum(self.media_type, MediaType, "slot.media_type")
+        check_enum(self.cardinality, Cardinality, "slot.cardinality")
+        check_enum(self.state, SlotState, "slot.state")
         if self.max_items is not None and (
             self.cardinality is not Cardinality.ORDERED_MANY or not _is_positive(self.max_items)
         ):
@@ -206,6 +211,8 @@ class SlotBinding:
         check_id(self.version_id, "slot_binding.version_id")
         check_sha256(self.sha256, "slot_binding.sha256")
         check_optional_id(self.take_id, "slot_binding.take_id")
+        check_enum(self.state, SlotBindingState, "slot_binding.state")
+        check_enum(self.bound_by, SlotBinder, "slot_binding.bound_by")
         for name in ("upstream_slot_binding_id", "supersedes_slot_binding_id"):
             value = getattr(self, name)
             check_optional_id(value, f"slot_binding.{name}")
@@ -238,6 +245,7 @@ class SlotLink:
     def __post_init__(self) -> None:
         check_id(self.upstream_slot_id, "slot_link.upstream_slot_id")
         check_id(self.downstream_slot_id, "slot_link.downstream_slot_id")
+        check_enum(self.relation, SlotLinkRelation, "slot_link.relation")
 
 
 # ---------------------------------------------------------------- compatibility and continuity

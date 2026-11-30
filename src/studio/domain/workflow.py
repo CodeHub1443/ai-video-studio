@@ -69,6 +69,12 @@ def _check_aware(value: datetime | None, path: str) -> None:
         fail("time.naive", path, "timestamps must be timezone-aware")
 
 
+def check_enum(value: object, kind: type[StrEnum], path: str) -> None:
+    """A raw string equals its enum member but is not it, so it would slip past the ``is`` checks of the rules."""
+    if not isinstance(value, kind):
+        fail(path, path, f"expected a {kind.__name__}")
+
+
 # ---------------------------------------------------------------- task specification
 
 
@@ -458,10 +464,11 @@ _PURPOSE_SUBJECTS: Mapping[ApprovalPurpose, frozenset[ApprovalSubjectKind]] = Ma
 )
 
 # Purposes a policy can never decide, with the issue code: output review is human-only for all takes and
-# versions (UD-6, I-2), and a slot selection is a creative decision (I-5).
+# versions (UD-6, I-2), a gate is passed by a human (R-17) and a slot selection is a creative decision (I-5).
 _HUMAN_ONLY: Mapping[ApprovalPurpose, str] = MappingProxyType(
     {
         ApprovalPurpose.CONTENT_REVIEW: "approval.content_review_authority",
+        ApprovalPurpose.GATE_DECISION: "approval.gate_authority",
         ApprovalPurpose.SELECTION: "approval.selection_authority",
     }
 )
@@ -473,6 +480,7 @@ class ApprovalSubject:
     subject_id: str
 
     def __post_init__(self) -> None:
+        check_enum(self.kind, ApprovalSubjectKind, "approval.subject.kind")
         check_id(self.subject_id, "approval.subject.subject_id")
 
 
@@ -502,6 +510,9 @@ class Approval:
 
     def __post_init__(self) -> None:
         check_id(self.approval_id, "approval.approval_id")
+        check_enum(self.purpose, ApprovalPurpose, "approval.purpose")
+        check_enum(self.state, ApprovalState, "approval.state")
+        check_enum(self.authority, ApprovalAuthority, "approval.authority")
         if self.subject.kind not in _PURPOSE_SUBJECTS[self.purpose]:
             fail(
                 "approval.subject",
@@ -591,7 +602,7 @@ def approval_valid_at(approval: Approval, at: datetime) -> bool:
 
 @dataclass(frozen=True, kw_only=True)
 class Gate:
-    """A human approval gate: a DAG node passed by a human or a pre-authorized policy decision."""
+    """A human approval gate: a DAG node passed or rejected by a human decision (R-17)."""
 
     gate_id: GateId
     project_id: ProjectId
