@@ -76,6 +76,9 @@ persistence exists yet. Details and planner rulings are in
 [ADR-0011](adr/0011-slots-fingerprints-recovery.md) (**proposed**).
 - Retries and resumes have **separate limits** from a binding or engine policy, copied onto each job as a
   snapshot. There is no default: an unset limit means that kind is never automatic.
+- Exception (R-3): an attempt interrupted before it started is re-dispatched as an `AUTOMATIC`
+  `INFRASTRUCTURE_RETRY`, using no budget and needing no policy limit, unless the user stopped it
+  (R-2 outranks R-3, per R-11).
 - Engine-side failures consume the budget. `STUDIO_PROCESS` and `HOST_RESTART` interruptions of a started
   attempt consume none but count toward the breaker. `USER_STOP` does neither and is never followed
   automatically: only a human `MANUAL_RESTART`.
