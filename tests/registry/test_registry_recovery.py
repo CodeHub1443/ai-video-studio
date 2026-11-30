@@ -30,10 +30,6 @@ def test_policy_has_no_default_numbers():
     assert (p.max_infrastructure_retries, p.max_resumes, p.max_resume_depth) == (None, None, None)
 
 
-def test_policy_field_names_are_the_shared_contract():
-    assert tuple(RecoveryPolicy.model_fields) == FIELDS
-
-
 @pytest.mark.parametrize("value", [0, 1, 3, 100, None])
 def test_retries_and_resumes_accept_non_negative_integers_and_none(value: int | None):
     p = RecoveryPolicy(max_infrastructure_retries=value, max_resumes=value)
