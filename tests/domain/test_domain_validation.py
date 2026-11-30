@@ -20,7 +20,12 @@ from studio.domain.assets import (
 from studio.domain.errors import DomainValidationError
 from studio.domain.fingerprint import Fingerprint, FingerprintKind
 from studio.domain.production import CreativeSpec, Project
-from studio.domain.recovery import AttemptEndCause, AttemptInitiator, RecoveryPolicySnapshot
+from studio.domain.recovery import (
+    AttemptEndCause,
+    AttemptInitiator,
+    ErrorClass,
+    RecoveryPolicySnapshot,
+)
 from studio.domain.states import AssetState, AttemptState, JobState
 from studio.domain.validation import DomainSnapshot, validate_snapshot
 from studio.domain.vocab import MediaType, Operation
@@ -156,6 +161,37 @@ def test_a_job_past_queued_needs_available_inputs(state: AssetState, job_state: 
 @pytest.mark.parametrize("job_state", [JobState.QUEUED, JobState.CANCELED])
 def test_queued_and_finished_jobs_do_not_require_availability(job_state: JobState) -> None:
     assert _inputs(_with_ref(job_state), state=AssetState.RETIRED) == []
+
+
+def _finished(state: JobState) -> list[str]:
+    """A finished job with its attempt, whose input version was retired afterwards."""
+    old = _with_ref(state)
+    versions: tuple[AssetVersion, ...] = (version(state=AssetState.RETIRED),)
+    if state is JobState.SUCCEEDED:
+        last = attempt(AttemptState.SUCCEEDED, output_version_ids=("ver_out",))
+        made: dict[str, Any] = {
+            "origin": ProvenanceOrigin.GENERATED,
+            "binding_id": "c.x",
+            "job_id": "job_1",
+            "attempt_id": "att_1",
+        }
+        versions += (version("ver_out", Provenance(**made), asset_id="asset_2"),)
+    else:
+        last = attempt(
+            AttemptState.FAILED, cause=AttemptEndCause.ENGINE, error_class=ErrorClass.RESOURCE
+        )
+    return codes(
+        jobs=(old,),
+        attempts=(last,),
+        assets=(asset(), asset("asset_2")),
+        asset_versions=versions,
+    )
+
+
+@pytest.mark.parametrize("state", [JobState.SUCCEEDED, JobState.FAILED])
+def test_retiring_the_input_of_a_finished_job_keeps_it_valid(state: JobState) -> None:
+    """PD-10: a finished job is history."""
+    assert _finished(state) == []
 
 
 # ---------------------------------------------------------------- DM-11: provenance

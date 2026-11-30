@@ -492,6 +492,15 @@ def test_supersession_rules() -> None:
     assert "slot.supersession" in _chain(*foreign, slots=(slot(), other))
 
 
+def test_a_binding_is_superseded_only_once() -> None:
+    rows = (
+        binding(position=1, state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, position=1, supersedes_slot_binding_id="sb_1"),
+        binding("sb_3", "ver_3", sequence=3, position=2, supersedes_slot_binding_id="sb_1"),
+    )
+    assert _chain(*rows, slots=(slot(cardinality=MANY),)) == ["slot.supersession"]
+
+
 def test_ordered_many_positions_reorder_and_limit() -> None:
     many = (slot(cardinality=MANY, max_items=2),)
     a = binding(position=1)
@@ -903,19 +912,52 @@ def test_rebinding_upstream_is_reported_and_rebinding_downstream_changes_identit
     assert stale_continuity_bindings(replaced) == ("sb_2",)
     assert stale_continuity_bindings((frame,)) == ("sb_2",)  # an unknown upstream never passes
 
-    def identity(name: str) -> Fingerprint:
+    # slot_in is then rebound: sb_4 supersedes sb_2 and follows the new upstream binding
+    def rebound(content: str) -> tuple[SlotBinding, ...]:
+        return (
+            binding(state=SUPERSEDED),
+            binding("sb_3", "ver_3", sequence=2, supersedes_slot_binding_id="sb_1"),
+            binding(
+                "sb_2",
+                "ver_2",
+                slot_id="slot_in",
+                upstream_slot_binding_id="sb_1",
+                state=SUPERSEDED,
+            ),
+            binding(
+                "sb_4",
+                "ver_4",
+                slot_id="slot_in",
+                sequence=2,
+                sha256=sha(content),
+                upstream_slot_binding_id="sb_3",
+                supersedes_slot_binding_id="sb_2",
+            ),
+        )
+
+    after = rebound("ver_4")
+    frames = media("ver_2", "ver_4", media_type=MediaType.IMAGE)
+    parts = {key: rows + frames[key] for key, rows in media("ver_1", "ver_3").items()}
+    assert codes(slots=(slot(), start_frame()), slot_bindings=after, **parts) == []
+    assert stale_continuity_bindings(after) == ()
+
+    def identity(rows: tuple[SlotBinding, ...]) -> Fingerprint:
+        """The identity of the shot whose start frame is the live binding of slot_in."""
+        (live,) = (b for b in rows if b.slot_id == "slot_in" and b.state is ACTIVE)
         reference = AssetRef(
-            role="start_frame",
-            asset_id=f"asset_{name}",  # type: ignore[arg-type]
-            version_id=name,  # type: ignore[arg-type]
-            sha256=sha(name),
+            role=start_frame().role,
+            asset_id=f"asset_{live.version_id}",  # type: ignore[arg-type]
+            version_id=live.version_id,
+            sha256=live.sha256,
         )
         spec = CreativeSpec(
             operation=Operation.I2V, binding_id="c.v", seed=1, references=(reference,)
         )
         return TaskSpec(creative=spec).identity_fingerprint()
 
-    assert identity("ver_2") != identity("ver_4")  # rebinding S2.start_frame changes S2's identity
+    assert identity((first, frame)) == identity(replaced)  # the frame itself is not yet rebound
+    assert identity(after) != identity(replaced)
+    assert identity(rebound("ver_2")) == identity(replaced)  # other version, same content
 
 
 # ---------------------------------------------------------------- shot-level rules
@@ -954,6 +996,11 @@ def test_an_approved_shot_needs_approved_selections_of_approved_takes() -> None:
     assert _approved_shot(approvals=(pending, review())) == ["state.shot_approved"]
     stale = selection(state=ApprovalState.STALE)
     assert _approved_shot(approvals=(stale, review())) == ["state.shot_approved"]
+
+
+def test_an_approved_shot_needs_the_selected_take_itself_approved() -> None:
+    """The selection and the content review are approved, but the take is still PRODUCED."""
+    assert _approved_shot(**produced(TakeState.PRODUCED)) == ["state.shot_approved"]
 
 
 def test_an_approved_shot_is_never_vacuously_approved() -> None:

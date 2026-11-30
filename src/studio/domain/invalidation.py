@@ -285,7 +285,11 @@ def shot_state_after_apply(
 ) -> ShotState:
     """The shot state after a plan edit (D.4). Review and approval are left only on a creative-identity change
     or a retired slot; an execution, environment or policy change moves nothing. ``resolvable``: the new spec
-    can be resolved into a task."""
+    can be resolved into a task.
+
+    Rows 16-19 move nothing here. When one of them stales the selection of an OUTPUT slot, the caller moves the
+    shot out of APPROVED by the existing APPROVED -> IN_REVIEW edge. A shot filled only by imports has no such
+    path yet, because IN_REVIEW needs a produced take (known gap T-11)."""
     if old_state in (ShotState.IN_REVIEW, ShotState.APPROVED):
         if not _SHOT_MOVING & set(changes):
             return old_state

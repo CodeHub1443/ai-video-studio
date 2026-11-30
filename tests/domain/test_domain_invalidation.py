@@ -132,13 +132,12 @@ def test_the_matrix_is_read_only() -> None:
         matrix[K.SEED][T.GATE] = NON
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", [T.TAKE_REVIEW, T.VERSION_REVIEW, T.SLOT_SELECTION])
 @pytest.mark.parametrize("change", NOT_CREATIVE_IDENTITY)
 def test_ud3_holds_by_construction(change: ChangeKind, target: ApprovalTarget) -> None:
     """Rows 11-15 never make a take, version or selection approval stale, used or not."""
-    if target in (T.TAKE_REVIEW, T.VERSION_REVIEW, T.SLOT_SELECTION):
-        for used, compatible in product((True, False), (True, False, None)):
-            assert stale_reasons({change}, target, used=used, compatible=compatible) == ()
+    for used, compatible in product((True, False), (True, False, None)):
+        assert stale_reasons({change}, target, used=used, compatible=compatible) == ()
 
 
 changes_sets = st.sets(st.sampled_from(list(ChangeKind)))
