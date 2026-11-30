@@ -678,12 +678,12 @@ def test_adaptation_keeps_the_seed_but_may_keep_or_change_identity() -> None:
     source = take()
     adapted = take(
         take_id="take_2", number=2, origin=TakeOrigin.RESOURCE_ADAPTATION, source_take_id="take_1",
-        reason="lower resolution", seed=9,
+        reason="lower resolution", adapted_keys=("width",), seed=9,
     )  # fmt: skip
     assert "recovery.adaptation" in _codes(source, adapted)
     ok = take(
         take_id="take_2", number=2, origin=TakeOrigin.RESOURCE_ADAPTATION, source_take_id="take_1",
-        reason="lower resolution", task_fingerprint=OTHER_TASK,
+        reason="lower resolution", adapted_keys=("width",), task_fingerprint=OTHER_TASK,
     )  # fmt: skip
     assert _codes(source, ok) == []
 

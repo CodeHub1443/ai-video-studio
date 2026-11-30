@@ -90,9 +90,12 @@ def test_integrity_check_reports_a_broken_table() -> None:
     assert {"table.missing_row", "table.self_loop", "table.unreachable"} <= codes
 
 
-def test_approval_rejection_and_staleness_edges_are_unchanged_by_this_part() -> None:
-    # Approval changes (REJECTED terminal, stale_at, ...) belong to part 2; this part must not touch them.
-    assert APPROVAL_TRANSITIONS.successors(ApprovalState.REJECTED) == {ApprovalState.STALE}
+def test_approval_rejection_is_terminal_and_only_open_or_approved_go_stale() -> None:
+    assert APPROVAL_TRANSITIONS.is_terminal(ApprovalState.REJECTED)
+    sources = {
+        s for s in ApprovalState if APPROVAL_TRANSITIONS.can_transition(s, ApprovalState.STALE)
+    }
+    assert sources == {ApprovalState.PENDING, ApprovalState.APPROVED}
 
 
 def test_job_and_attempt_edges_used_by_startup_marking_exist() -> None:

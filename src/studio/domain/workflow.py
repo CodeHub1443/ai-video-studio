@@ -7,10 +7,11 @@ DAG nodes that hold no GPU lease (architecture section 2).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any
 
 from studio.domain.errors import ValidationIssue, fail
@@ -38,6 +39,7 @@ from studio.domain.ids import (
     check_text,
     check_unique_ids,
 )
+from studio.domain.invalidation import ChangeKind
 from studio.domain.production import CreativeSpec, ExecutionSpec
 from studio.domain.recovery import (
     AttemptEndCause,
@@ -427,28 +429,42 @@ class ApprovalSubjectKind(StrEnum):
     TAKE = "take"
     ASSET_VERSION = "asset_version"
     GATE = "gate"
+    SLOT_BINDING = "slot_binding"
 
 
 class ApprovalPurpose(StrEnum):
     CONTENT_REVIEW = "content_review"  # is this output acceptable?
     RESOURCE_ADAPTATION = "resource_adaptation"  # may the task be run in an adapted form?
     GATE_DECISION = "gate_decision"  # pass an approval gate
+    SELECTION = "selection"  # may this version occupy this slot?
 
 
 class ApprovalAuthority(StrEnum):
     HUMAN = "human"
-    PRE_AUTHORIZED_POLICY = (
-        "pre_authorized_policy"  # which policies exist is undecided (ADR-0010 U-1)
-    )
+    # The policy catalogue is minimal (I-2): one execution-adaptation policy class per binding. The domain
+    # records ``policy_ref`` only.
+    PRE_AUTHORIZED_POLICY = "pre_authorized_policy"
 
 
-_PURPOSE_SUBJECTS: dict[ApprovalPurpose, frozenset[ApprovalSubjectKind]] = {
-    ApprovalPurpose.CONTENT_REVIEW: frozenset(
-        {ApprovalSubjectKind.TAKE, ApprovalSubjectKind.ASSET_VERSION}
-    ),
-    ApprovalPurpose.RESOURCE_ADAPTATION: frozenset({ApprovalSubjectKind.TAKE}),
-    ApprovalPurpose.GATE_DECISION: frozenset({ApprovalSubjectKind.GATE}),
-}
+_PURPOSE_SUBJECTS: Mapping[ApprovalPurpose, frozenset[ApprovalSubjectKind]] = MappingProxyType(
+    {
+        ApprovalPurpose.CONTENT_REVIEW: frozenset(
+            {ApprovalSubjectKind.TAKE, ApprovalSubjectKind.ASSET_VERSION}
+        ),
+        ApprovalPurpose.RESOURCE_ADAPTATION: frozenset({ApprovalSubjectKind.TAKE}),
+        ApprovalPurpose.GATE_DECISION: frozenset({ApprovalSubjectKind.GATE}),
+        ApprovalPurpose.SELECTION: frozenset({ApprovalSubjectKind.SLOT_BINDING}),
+    }
+)
+
+# Purposes a policy can never decide, with the issue code: output review is human-only for all takes and
+# versions (UD-6, I-2), and a slot selection is a creative decision (I-5).
+_HUMAN_ONLY: Mapping[ApprovalPurpose, str] = MappingProxyType(
+    {
+        ApprovalPurpose.CONTENT_REVIEW: "approval.content_review_authority",
+        ApprovalPurpose.SELECTION: "approval.selection_authority",
+    }
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -463,7 +479,11 @@ class ApprovalSubject:
 @dataclass(frozen=True, kw_only=True)
 class Approval:
     """A recorded decision request/decision. Decisions are never edited: a different decision is a new
-    record, and a superseded one becomes ``STALE`` (append-only history, ADR-0004)."""
+    record, and a superseded one becomes ``STALE`` (append-only history, ADR-0004).
+
+    A STALE record keeps its decision data and adds when it went stale (``stale_at``), a human text
+    (``stale_reason``) and the matrix rows that caused it (``stale_codes``; empty when a new decision simply
+    superseded it). ``decided_at`` on a STALE record means it had been approved: a rejection is terminal."""
 
     approval_id: ApprovalId
     subject: ApprovalSubject
@@ -477,6 +497,8 @@ class Approval:
     decided_at: datetime | None = None
     comment: str = ""
     stale_reason: str | None = None
+    stale_at: datetime | None = None
+    stale_codes: tuple[ChangeKind, ...] = ()
 
     def __post_init__(self) -> None:
         check_id(self.approval_id, "approval.approval_id")
@@ -487,6 +509,7 @@ class Approval:
                 f"{self.purpose} cannot apply to a {self.subject.kind}",
             )
         _check_aware(self.decided_at, "approval.decided_at")
+        _check_aware(self.stale_at, "approval.stale_at")
         check_text(self.comment, "approval.comment", allow_empty=True)
         for name in ("policy_ref", "decided_by", "stale_reason"):
             value = getattr(self, name)
@@ -500,11 +523,21 @@ class Approval:
             )
         if self.authority is ApprovalAuthority.HUMAN and self.policy_ref is not None:
             fail("approval.policy", "approval.policy_ref", "a human decision cites no policy")
-        decided = self.state in (ApprovalState.APPROVED, ApprovalState.REJECTED)
+        if self.authority is not ApprovalAuthority.HUMAN and self.purpose in _HUMAN_ONLY:
+            fail(
+                _HUMAN_ONLY[self.purpose],
+                "approval.authority",
+                f"{self.purpose} is a human decision",
+            )
         if self.state is ApprovalState.PENDING and (
             self.decided_at is not None or self.decided_by is not None
         ):
             fail("approval.pending", "approval", "a pending approval has no decision data")
+        # A stale record that had been decided keeps the whole decision (as-of evaluation needs it).
+        decided = self.state in (ApprovalState.APPROVED, ApprovalState.REJECTED) or (
+            self.state is ApprovalState.STALE
+            and (self.decided_at is not None or self.decided_by is not None)
+        )
         if decided:
             if self.decided_at is None:
                 fail("approval.decided_at", "approval.decided_at", "a decision needs a timestamp")
@@ -520,6 +553,40 @@ class Approval:
                 "approval.stale_reason",
                 "only a stale approval has a stale_reason",
             )
+        if (self.state is ApprovalState.STALE) != (self.stale_at is not None):
+            fail(
+                "approval.stale_at",
+                "approval.stale_at",
+                "stale_at is required for a stale approval and only for it",
+            )
+        if (
+            self.stale_at is not None
+            and self.decided_at is not None
+            and self.stale_at < self.decided_at
+        ):
+            fail("approval.stale_at", "approval.stale_at", "went stale before it was decided")
+        codes = tuple(self.stale_codes)
+        if not all(isinstance(c, ChangeKind) for c in codes) or len(set(codes)) != len(codes):
+            fail("approval.stale_codes", "approval.stale_codes", "unique ChangeKind values")
+        if codes and self.state is not ApprovalState.STALE:
+            fail("approval.stale", "approval.stale_codes", "only a stale approval has stale_codes")
+        _set(self, "stale_codes", codes)
+
+
+def approval_valid_at(approval: Approval, at: datetime) -> bool:
+    """Was this approval in force at ``at`` (as-of evaluation, DM-2)? True for a decision taken by then that
+    is still approved, or that went stale only afterwards. Later staleness therefore never invalidates what
+    was produced legitimately."""
+    _check_aware(at, "approval.at")
+    if approval.decided_at is None or approval.decided_at > at:
+        return False
+    if approval.state is ApprovalState.APPROVED:
+        return True
+    return (
+        approval.state is ApprovalState.STALE
+        and approval.stale_at is not None
+        and approval.stale_at > at
+    )
 
 
 @dataclass(frozen=True, kw_only=True)

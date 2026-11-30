@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from studio.domain.assets import (
@@ -51,6 +52,7 @@ from studio.domain.states import (
 )
 from studio.domain.workflow import (
     Approval,
+    ApprovalAuthority,
     ApprovalPurpose,
     ApprovalSubjectKind,
     Attempt,
@@ -60,6 +62,7 @@ from studio.domain.workflow import (
     NodeKind,
     NodeRef,
     WorkflowGraph,
+    approval_valid_at,
 )
 
 
@@ -122,6 +125,7 @@ def validate_snapshot(snapshot: DomainSnapshot) -> tuple[ValidationIssue, ...]:
         _check_assets,
         _check_workflow,
         _check_recovery,
+        _check_approvals,
         _check_cross,
     ):
         check(snapshot, issues)
@@ -180,6 +184,7 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     versions = {x.version_id: x for x in s.asset_versions}
     assets = {x.asset_id: x for x in s.assets}
     approvals = {x.approval_id: x for x in s.approvals}
+    starts = _first_starts(s)
 
     for scene in s.scenes:
         if scene.project_id != project_id:
@@ -268,16 +273,37 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                         f"{where}.adaptation_approval_id",
                         "approval is not for this adaptation",
                     )
-                if (
-                    take.state not in (TakeState.PLANNED, TakeState.CANCELED)
-                    and approval.state is not ApprovalState.APPROVED
-                ):
+                # As of the first start of the take's job (DM-2): later staleness does not reach back.
+                # If nothing has started, a take past 'planned' needs an approval in force now.
+                started = starts.get(take.take_id)
+                if started is not None:
+                    in_force = approval_valid_at(approval, started)
+                else:
+                    in_force = (
+                        take.state in (TakeState.PLANNED, TakeState.CANCELED)
+                        or approval.state is ApprovalState.APPROVED
+                    )
+                if not in_force:
                     _issue(
                         issues,
                         "state.adaptation",
                         where,
                         "adapted take progressed without an approved adaptation",
                     )
+
+
+def _first_starts(s: DomainSnapshot) -> dict[str, datetime]:
+    """For each take, the earliest ``started_at`` among the attempts of its job (attempt #1 may have been
+    interrupted before it started)."""
+    take_of_job = {j.job_id: j.take_id for j in s.jobs if j.take_id is not None}
+    starts: dict[str, datetime] = {}
+    for attempt in s.attempts:
+        take_id = take_of_job.get(attempt.job_id)
+        if take_id is None or attempt.started_at is None:
+            continue
+        if take_id not in starts or attempt.started_at < starts[take_id]:
+            starts[take_id] = attempt.started_at
+    return starts
 
 
 def _check_take_source(
@@ -585,6 +611,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             ApprovalSubjectKind.TAKE: lambda i: i in takes,
             ApprovalSubjectKind.ASSET_VERSION: lambda i: i in versions,
             ApprovalSubjectKind.GATE: lambda i: i in gates,
+            ApprovalSubjectKind.SLOT_BINDING: lambda i: False,  # no slot bindings in a snapshot yet
         }
         if not exists[subject.kind](subject.subject_id):
             _issue(
@@ -793,6 +820,54 @@ def _check_resume(
         )
 
 
+# ---------------------------------------------------------------- approvals (design D.1, D.3)
+
+_CURRENT_APPROVAL_STATES = (ApprovalState.PENDING, ApprovalState.APPROVED, ApprovalState.REJECTED)
+
+
+def _check_approvals(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
+    takes: dict[str, Take] = {x.take_id: x for x in s.takes}
+    current: Counter[tuple[str, str, str]] = Counter()
+    for approval in s.approvals:
+        subject = approval.subject
+        if approval.state in _CURRENT_APPROVAL_STATES:
+            current[(subject.kind.value, subject.subject_id, approval.purpose.value)] += 1
+        if (
+            approval.purpose is ApprovalPurpose.RESOURCE_ADAPTATION
+            and approval.authority is ApprovalAuthority.PRE_AUTHORIZED_POLICY
+            and approval.state is not ApprovalState.CANCELED
+        ):
+            take = takes.get(subject.subject_id)
+            if take is not None and not _policy_may_adapt(take, takes):
+                _issue(
+                    issues,
+                    "approval.adaptation_authority",
+                    f"approvals[{approval.approval_id}]",
+                    "a policy may authorize only an adapted take whose identity_hash equals its"
+                    " source's; otherwise the approval is human",
+                )
+    for (kind, subject_id, purpose), count in sorted(current.items()):
+        if count > 1:
+            _issue(
+                issues,
+                "approval.multiple_current",
+                f"{kind}[{subject_id}].{purpose}",
+                f"{count} current approvals for one subject and purpose",
+            )
+
+
+def _policy_may_adapt(take: Take, takes: Mapping[Any, Take]) -> bool:
+    """R-14: an adapted take with named keys, a known source and an unchanged creative identity. Which keys a
+    policy permits is the caller's check (``check_adapted_keys``)."""
+    source = takes.get(take.source_take_id or "")
+    return (
+        take.origin is TakeOrigin.RESOURCE_ADAPTATION
+        and bool(take.adapted_keys)
+        and source is not None
+        and take.identity_hash == source.identity_hash
+    )
+
+
 # ---------------------------------------------------------------- production <-> workflow
 
 
@@ -844,4 +919,13 @@ def _check_cross(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 "state.take_approval",
                 where,
                 "an approved take needs an approved content review",
+            )
+        if take.state is TakeState.REJECTED and not any(
+            a.state is ApprovalState.REJECTED for a in approvals_for_take.get(take.take_id, ())
+        ):
+            _issue(
+                issues,
+                "state.take_rejection",
+                where,
+                "a rejected take needs a rejected content review",
             )

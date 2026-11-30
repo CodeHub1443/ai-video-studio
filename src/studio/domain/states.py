@@ -298,8 +298,10 @@ APPROVAL_TRANSITIONS = _table(
             ApprovalState.CANCELED,
         ),
         # A decision is never edited; a different decision is a new approval record (append-only history).
+        # A rejection is final (DM-8), like the REJECTED take. So STALE is reached only from PENDING or
+        # APPROVED, and a STALE record with ``decided_at`` set was an approval.
         ApprovalState.APPROVED: (ApprovalState.STALE,),
-        ApprovalState.REJECTED: (ApprovalState.STALE,),
+        ApprovalState.REJECTED: (),
         ApprovalState.STALE: (),
         ApprovalState.CANCELED: (),
     },
