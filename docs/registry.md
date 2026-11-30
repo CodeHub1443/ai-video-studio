@@ -32,19 +32,19 @@ An engine may carry a `recovery` block (the default for its bindings) and a bind
 
 | key | value | `null` or absent |
 |---|---|---|
-| `max_infrastructure_retries` | integer >= 0 | no automatic retry |
+| `max_infrastructure_retries` | integer >= 0 | no automatic retry (except the R-3 re-dispatch, see architecture.md 5.1) |
 | `max_resumes` | integer >= 0 | no automatic resume |
 | `max_resume_depth` | integer >= 1 | no resume-of-resume (depth 1) |
+
+The meaning of the limits (unset, `0`, `n`) is stated in [architecture.md](architecture.md) section 5.1.
 
 - Values are strict integers. There is no default number (UD-4, UD-7).
 - A binding block **replaces** the engine block as a whole; fields are never merged. This includes an empty
   `recovery: {}`, which switches off whatever the engine block allowed.
-- With neither block there is **no automatic recovery**.
+- With neither block there is **no automatic recovery** (except the R-3 re-dispatch, see architecture.md 5.1).
 - `Registry.resolve_recovery(binding_id)` returns the limits and their source (`binding:<id>`, `engine:<id>`
   or `none`). Building the domain's policy snapshot from it is left to a later milestone.
 - **No shipped engine or binding has a `recovery` block.**
-
-What the limits mean is in architecture.md section 5.
 
 ## Execution-only parameters and managed environment
 - `execution_only` lists parameter keys that are not part of a task's creative identity.

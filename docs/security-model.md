@@ -25,9 +25,9 @@ The consequences for ADR-0006's "move" and hardlink read-only-attribute steps ar
 
 **Engine reads of models are not modelled by the policy.** The engines run out of process and read their model
 files directly; `AccessPolicy.check` would deny an engine actor any read outside a scope that engine owns, and
-the only engine access meant to be checked against the policy is an output target (section 3). This stays so
-until the amendment for engine read and scratch access (user decision I-7, ADR-0009, **proposed**) is
-accepted.
+the only engine access meant to be checked against the policy is an output target (section 3). The
+**proposed** amendment (ADR-0009, user decision I-7) covers engine reads of studio handoff inputs and engine
+scratch writes, not engine reads of models.
 
 ## 2. Pinned namespaces *(approved)*
 
@@ -50,7 +50,8 @@ checked against what the engines actually write (U-4).
    - no existing component from the scope base down is a reparse point of any kind;
    - an existing target's real path is still inside the same scope;
    - *(proposed, ADR-0008 P-2 and U-16, I-13)* the multi-link rule below holds;
-   - every probe can answer.
+   - the tri-state probes (`lexists`, `is_reparse_point`, `identity`, `link_count`) return an answer wherever
+     the guard consults them.
    A failed requirement raises `AccessDenied`.
 3. **Read-only environment checks** (`check_environment`) report links on configured roots and ancestors.
 
@@ -135,13 +136,17 @@ inside the sandbox is caught by `authorize`/`check_environment`, not at construc
 ## 7. Registry as an input
 
 Registry YAML is parsed with the safe loader (no object construction; duplicate keys rejected), file size
-is capped, symlinked files and folders are rejected (subject to the first residual risk below), `adapter` must
-be under `studio.engines.` and is never imported by the registry, and model metadata carries no absolute paths.
+is capped, symlinked registry section folders and files are rejected (subject to the first residual risk
+below), `adapter` must be under `studio.engines.` and is never imported by the registry, and model metadata
+carries no absolute paths.
 
 ## 8. Residual risks
-- **Fail-open link check outside the guard** (T-1). `checks.is_reparse_point` reports "not a link" when `lstat`
+- **Fail-open link check outside the guard.** `checks.is_reparse_point` reports "not a link" when `lstat`
   fails for a reason other than absence. The registry loader, `check_model_files` and `check_environment` use
   it, so they can miss a link. Code that must fail closed uses `probe_reparse_point`, as the guard does.
+- **Non-strict path resolution.** `OsProbe.realpath` calls `os.path.realpath` in non-strict mode, which on
+  errors such as access denied does not raise but keeps the unresolved part of the input value. The guard's
+  `realpath` comparisons may therefore miss an alias in that part.
 - **Hostile code in the same process** that reaches the guard's private token or registry of issued
   authorizations is outside the threat model.
 - **TOCTOU.** An `Authorization` is a pre-condition, not a lock; section 4 is not implemented (U-11).

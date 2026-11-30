@@ -94,7 +94,7 @@ architecture.md section 5).
 - **Strict integers.** Floats, strings and booleans are rejected for `k` and `window_s`.
 - **Settable only in the base `studio.toml`** (R-8), the file in the config folder. Constructor arguments are
   also accepted.
-- **Anything else is a settings error** (T-2), in every environment; construction raises:
+- **Anything else is a settings error**, in every environment; construction raises:
   - an environment variable named `STUDIO_RECOVERY`, or one whose name starts with `STUDIO_RECOVERY__`
     (compared case-insensitively). The error names the variables, never their values;
   - a `recovery` table in the overlay `studio.<env>.toml`.

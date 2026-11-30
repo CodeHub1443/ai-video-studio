@@ -63,11 +63,15 @@ admit(E, task)  iff  S1.free_min_over_window  >=  need_vram(E, task) + new_conte
 
 ## 5. Scheduler and retries
 Job states: `QUEUED, BLOCKED, READY, WAITING_RESOURCES, RUNNING, INGESTING, SUCCEEDED, RETRY_PENDING,
-FAILED, CANCELED, INTERRUPTED`. Gates are DAG nodes passed by humans or pre-authorized QC policy.
+FAILED, CANCELED, INTERRUPTED`. Gates are DAG nodes. Gate decisions are made by a person for now;
+pre-authorized QC policies are future work (R-17).
 Retry taxonomy: infrastructure retry (same seed and creative params, same `identity_hash`), resume
-(reuse a matching stage-1 artifact), resource adaptation (new take and job, needs approval; preview tier may be
-pre-authorized), creative regeneration (new take), reproduction. The resolved task and seed are persisted
-before the first attempt.
+(reuse a matching stage-1 artifact), resource adaptation (new take and job, needs approval), creative
+regeneration (new take), reproduction. The resolved task and seed are persisted before the first attempt.
+
+A resource adaptation may be pre-authorized by a policy only when the creative identity is unchanged
+(execution-only changes); otherwise a person approves it. The adapted result is always reviewed by a person
+(UD-6). The domain code does not enforce these authority rules yet.
 
 ### 5.1 Recovery limits and the crash-loop breaker
 The M0.3 shared budget for retries and resumes was rejected (UD-4). Its replacement (UD-7, as amended) is
@@ -75,10 +79,16 @@ implemented as **pure domain rules only** (`studio.domain.recovery`, `breaker`, 
 persistence exists yet. Details and planner rulings are in
 [ADR-0011](adr/0011-slots-fingerprints-recovery.md) (**proposed**).
 - Retries and resumes have **separate limits** from a binding or engine policy, copied onto each job as a
-  snapshot. There is no default: an unset limit means that kind is never automatic.
-- Exception (R-3): an attempt interrupted before it started is re-dispatched as an `AUTOMATIC`
-  `INFRASTRUCTURE_RETRY`, using no budget and needing no policy limit, unless the user stopped it
-  (R-2 outranks R-3, per R-11).
+  snapshot. There is no default.
+- What `max_infrastructure_retries` and `max_resumes` mean (`RecoveryPolicySnapshot`; `permits` is true for any
+  limit that is set, including 0):
+  - unset (`null`): that kind is never automatic;
+  - `0`: no budget-consuming follow-ups, but follow-ups after `STUDIO_PROCESS` or `HOST_RESTART` interruptions
+    (which consume no budget) are still allowed;
+  - `n`: up to `n` budget-consuming follow-ups.
+- Exception (R-3): an attempt interrupted before it started may be re-dispatched (no scheduler exists yet) as
+  an `AUTOMATIC` `INFRASTRUCTURE_RETRY`, using no budget and needing no policy limit, unless the user stopped
+  it (R-2 outranks R-3, per R-11).
 - Engine-side failures consume the budget. `STUDIO_PROCESS` and `HOST_RESTART` interruptions of a started
   attempt consume none but count toward the breaker. `USER_STOP` does neither and is never followed
   automatically: only a human `MANUAL_RESTART`.
