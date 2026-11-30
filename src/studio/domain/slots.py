@@ -164,6 +164,11 @@ class Slot:
         ):
             fail("slot.max_items", "slot.max_items", "an integer >= 1, for ordered_many only")
 
+    @property
+    def definition(self) -> tuple[MediaType, SlotConstraints]:
+        """What a bound version is judged against (invalidation row 19)."""
+        return (self.media_type, self.constraints)
+
 
 @dataclass(frozen=True, kw_only=True)
 class SlotBinding:

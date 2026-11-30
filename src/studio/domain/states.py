@@ -193,7 +193,9 @@ SHOT_TRANSITIONS = _table(
         ShotState.DRAFT: (ShotState.READY, ShotState.CANCELED),
         ShotState.READY: (ShotState.GENERATING, ShotState.DRAFT, ShotState.CANCELED),
         ShotState.GENERATING: (ShotState.IN_REVIEW, ShotState.READY, ShotState.CANCELED),
-        # DRAFT from review/approved = the spec was edited by plan apply (approvals become stale).
+        # IN_REVIEW and APPROVED are left on a plan edit only when the creative identity changed or a slot was
+        # retired (invalidation rows 1-10 and 20): READY if the new spec is resolvable, DRAFT if not. An
+        # execution-only change is advisory and moves nothing (invalidation.shot_state_after_apply).
         ShotState.IN_REVIEW: (
             ShotState.APPROVED,
             ShotState.GENERATING,
@@ -204,6 +206,7 @@ SHOT_TRANSITIONS = _table(
         ShotState.APPROVED: (
             ShotState.IN_REVIEW,  # approval went stale
             ShotState.GENERATING,  # creative regeneration of an approved shot
+            ShotState.READY,  # the creative identity changed; no take in flight
             ShotState.DRAFT,
             ShotState.CANCELED,
         ),
