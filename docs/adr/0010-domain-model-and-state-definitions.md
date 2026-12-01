@@ -2,7 +2,8 @@
 
 **Status: PROPOSED, awaiting approval.** Records what M0.3 implemented, revised by the M0.3a design and the
 user decisions UD-1..UD-7 and UD-12. Nothing here is accepted. Accepted ADRs (0001-0007) are not modified.
-Nothing has been executed, type-checked, linted or tested (A1). The detailed M0.3a decisions are in
+Unit tests now run in the shared development environment; no engine, GPU or inference has been run.
+The detailed M0.3a decisions are in
 [ADR-0011](0011-slots-fingerprints-recovery.md) (PROPOSED). The P-n and U-n below belong to the ADR-0010
 series, not to ADR-0008.
 
@@ -47,7 +48,8 @@ and of the pydantic-based configuration, without implementing persistence, sched
   values are strict integers, no code defaults; R-9 `max_resume_depth`, when set, must be >= 1, None means
   depth 1; R-10 breaker events carry an explicit, unique, strictly increasing sequence number; R-11 R-2 takes
   precedence over R-3, a re-dispatch after a never-started attempt is an AUTOMATIC INFRASTRUCTURE_RETRY-origin
-  attempt, and attempt states that imply the engine ran require `started_at`.
+  attempt, and attempt states that imply the engine ran require `started_at`. Later rulings (R-12 onward) are recorded in
+  ADR-0011.
 - P-5 **WITHDRAWN.** The shared retry budget of 2 was rejected by UD-4. Replaced by the recovery section of
   ADR-0011 (separate limits, no domain default).
 - P-6 *(revised)* `studio.domain.vocab` is the single source of `Operation`, `MediaType` and `CommercialUse`;
@@ -79,7 +81,8 @@ and of the pydantic-based configuration, without implementing persistence, sched
 - U-8 Plan-apply semantics for shot/take/gate states: **partly addressed** by the invalidation matrix of
   ADR-0011.
 - U-9 **Resolved** by P-6 (one vocabulary source).
-- U-10 Nothing has been run; transition tables, canonical form and validators are unverified.
+- U-10 (updated) Unit tests of the transition tables, canonical form and validators now run in the shared development
+  environment. No engine, GPU or inference has been run.
 
 ## Consequences
 - Later milestones (persistence, scheduler, executors) can import `studio.domain` without pulling in pydantic or engines.

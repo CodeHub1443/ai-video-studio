@@ -2,9 +2,9 @@
 
 **Status: PROPOSED, awaiting approval.** Nothing in this ADR is accepted. It records the M0.3a domain design
 (docs/design/m0.3a-domain-amendments.md, sections A-D, the frozen design record), amended by user decisions
-UD-7 (amended) and UD-12 (I-1..I-8, I-10..I-13; I-9 superseded by UD-7 amended). Implemented by the M0.3a domain and config/registry changes (branches feat/b08-domain-m03a-p1 and feat/b09-config-registry-m03a). This ADR stays PROPOSED regardless of merge state and records no test results. It cites symbols and design sections, not code lines. It amends no accepted ADR by itself; the proposed amendments to accepted ADRs are in
+UD-7 (amended) and UD-12 (I-1..I-8, I-10..I-13; I-9 superseded by UD-7 amended). Implemented by the M0.3a domain and config/registry changes (branches feat/b08-domain-m03a-p1, feat/b09-config-registry-m03a and feat/b15-domain-m03a-p2, all merged into main). This ADR stays PROPOSED regardless of merge state and records no test results. It cites symbols and design sections, not code lines. It amends no accepted ADR by itself; the proposed amendments to accepted ADRs are in
 [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md). Labels: UD-n are user decisions, I-n are the
-user's resolutions of the design's open questions (UD-12), R-n are planner rulings (R-1..R-5 and R-8..R-12). ADR-0008 (D-n, P-n, U-n)
+user's resolutions of the design's open questions (UD-12), R-n are planner rulings (R-1..R-6 and R-8..R-20; R-7 is a tooling rule in CLAUDE.md, not a domain ruling). ADR-0008 (D-n, P-n, U-n)
 and ADR-0010 (P-n, U-n) are separate series and are always named.
 
 ## Context
@@ -33,16 +33,22 @@ route from an admission refusal to adaptation, and approvals that went stale on 
   approval is required. The DELIVERABLE owner kind comes with the timeline milestone (I-11).
 - Cardinality is ONE or ORDERED_MANY (I-5). Unordered collections are not introduced.
 - A `SlotBinding` is append-only history. It binds one AssetVersion (generated, derived or imported) pinned by
-  SHA-256 to a slot, with optional take provenance, optional upstream binding (continuity) and supersession.
-  A binding is never edited: rebinding supersedes, unbinding withdraws.
-- Who binds (I-5): workflows may create continuity bindings; humans make all other bindings. SELECTION approval
+  SHA-256 to a slot, with take provenance, optional upstream binding (continuity) and supersession.
+  A binding is never edited: rebinding supersedes, unbinding withdraws. The take is optional in general, but in an
+  OUTPUT slot a version whose provenance job has a take must be bound with that take (`slot.take_provenance`).
+- Who binds (I-5): workflows may create continuity bindings (under R-16); humans make all other bindings. SELECTION approval
   (new `ApprovalPurpose.SELECTION` on the new `ApprovalSubjectKind.SLOT_BINDING`) is always human.
-- `Shot.selected_take_id` is removed. The selected take is the `take_id` of the active binding of the shot's
-  required OUTPUT slot. Nothing is persisted yet, so no migration is needed.
+- `Shot.selected_take_id` is removed. What a shot has selected is the set of active bindings of its required OUTPUT
+  slots: there may be several, and a binding of an imported version names no take. A shot may be APPROVED only if it
+  has a required active OUTPUT slot and every such slot has active bindings, each with an approved SELECTION and, where
+  it names a take, an APPROVED take. Nothing is persisted yet, so no migration is needed.
 - Frame extraction for cross-shot continuity needs a new `Operation` and comes with the timeline milestone
-  (I-11). Until then a continuity binding may use any imported or derived image version.
-- Slot definitions carry structural checks (always) and readiness checks (a separate pure function). The check
-  codes are listed in design section A.7.
+  (I-11). Until then the version of a continuity binding must be the upstream binding's version or descend from it by
+  lineage (`slot.continuity_lineage`). Only a human may assert the relation, and only for an imported version, which
+  cannot have lineage parents.
+- Slot definitions carry structural checks (always, `check_slot_structure`) and readiness checks (a separate pure
+  function, `check_slot_readiness`). Design section A.7 lists the initial check codes; the code has more structural
+  codes and is the source of truth.
 
 ### 2. Hashing and fingerprints (UD-2, UD-3; design section B, alternative B-3)
 - Three digest families: the object digest (SHA-256 of raw bytes, bare 64-hex), the creative identity hash
@@ -67,31 +73,44 @@ route from an admission refusal to adaptation, and approvals that went stale on 
   PROPOSED). ASCII keys only; `fps`
   is a rational and `duration_s` is normalized to an exact integer millisecond value; first-class collections are
   canonicalized before serialization. References gain an `index` and `(role, index)` is unique.
-- `spec_hash` is replaced by `identity_hash` plus `task_fingerprint`. Reproduction needs the same
+- The single M0.3 creative hash is replaced by `identity_hash` plus `task_fingerprint`. Reproduction needs the same
   `identity_hash` and seed; a different `task_fingerprint` is an inexact reproduction, recorded, not an error.
-- No persisted data exists, so the bump from canonical v1 to v2 needs no migration. Golden vectors are
-  cross-checked by two independent implementations in a later authorized session; none exist yet.
+- No persisted data exists, so the bump from canonical v1 to v2 needs no migration. Golden vectors exist
+  (`tests/domain/golden/fingerprint_v2.json`): hand-written canonical bytes; every non-error case
+  records one digest from `hashlib` and one from `sha256sum`.
 
 ### 3. Approval invalidation (UD-3, UD-5, UD-6; design section D)
-- A pure function (`classify_changes`, `stale_reasons`, a read-only invalidation matrix) decides which approvals
-  go stale. The domain computes; plan apply and asset-state changes append the STALE transitions.
-- Creative-identity changes (matrix rows 1-10, exactly the identity payload) make take reviews, slot selections
-  and downstream gates stale. Execution parameters, including declared-adaptable width, height and duration,
-  never make take reviews, version reviews or slot selections stale (UD-3 holds by construction).
-- Model, template and engine changes are advisory for take reviews (I-1a): a flag (execution drift, not
-  reproducible), not a stale approval. They do make an unused adaptation approval stale.
-- A slot-definition change that leaves the bound version compatible keeps the selection; an incompatible one
-  makes it stale (I-1c).
-- An adaptation approval already consumed by a started take is judged as of the start of the job's first
-  attempt (as-of evaluation); later staleness never retroactively invalidates a legitimately produced take.
+- Pure functions (`classify_changes`, `stale_reasons`, `advisory_reasons`, a read-only invalidation matrix) decide
+  which approvals go stale. The domain computes; plan apply and asset-state changes will append the STALE transitions
+  (neither exists yet).
+- Creative-identity changes (matrix rows 1-10, exactly the identity payload) make take reviews, slot selections,
+  downstream gates and unused adaptation approvals stale. Execution parameters (row 11), including declared-adaptable
+  width, height and duration, never make take reviews, version reviews or slot selections stale (UD-3 holds by
+  construction); they are advisory for take reviews and make an unused adaptation approval stale.
+- Model, template and engine changes (rows 12-14) are advisory for take reviews (I-1a) and gates: a flag (execution
+  drift, not reproducible), not a stale approval. They do make an unused adaptation approval stale. A recovery-policy
+  change (row 15) affects nothing.
+- Lifecycle events (rows 16-20, see R-20): an upstream rebinding (16) makes the downstream selection and gates stale; a
+  retired or corrupt version (17, 18) makes take and version reviews, selections and gates stale; a retired slot (20)
+  makes selections, gates and unused adaptation approvals stale.
+- A slot-definition change (row 19) that leaves the bound version compatible keeps the selection and the gate; an
+  incompatible one, or one whose compatibility is unknown, makes them stale (I-1c).
+- An adaptation approval already consumed by a started take is judged as of the earliest `started_at` among the job's
+  attempts (as-of evaluation; the first attempt may never have started); later staleness never retroactively
+  invalidates a legitimately produced take. If nothing has started, a take that is not planned, canceled or failed needs
+  an approval that is APPROVED now.
 - Approval REJECTED is terminal; at most one current (PENDING, APPROVED or REJECTED) approval exists per
   subject and purpose.
 - Authority rules: an adapted take is always a new take with its adapted keys named. The pre-run adaptation
   approval may be `PRE_AUTHORIZED_POLICY` only when `identity_hash` equals the source's (execution-only
-  change); otherwise it is human (UD-6). CONTENT_REVIEW is human-only for all takes for now (I-2, minimal
-  policy catalogue: one execution-adaptation policy class per binding, nothing else).
-- Shot state moves only on a creative-identity change (new edge APPROVED to READY); an execution-only change
-  causes an advisory, no transition.
+  change); otherwise it is human (UD-6, R-14). CONTENT_REVIEW is human-only for all takes and versions for now (I-2,
+  minimal policy catalogue: one execution-adaptation policy class per binding, nothing else). SELECTION (I-5) and
+  GATE_DECISION (R-17) are human-only too.
+- A plan edit moves a shot out of IN_REVIEW or APPROVED only on a creative-identity change or a retired slot
+  (`shot_state_after_apply`): to DRAFT if the new spec cannot be resolved, to GENERATING if a take is in flight, otherwise
+  to READY (new edge APPROVED to READY). A READY shot whose spec cannot be resolved goes to DRAFT. An execution-only change
+  causes an advisory, no transition. Rows 16-19 move nothing there: when one of them stales the selection of an OUTPUT
+  slot, the caller moves the shot by the APPROVED to IN_REVIEW edge.
 
 ### 4. Recovery (UD-4, UD-5, UD-7 amended; design section C, alternative C-1)
 **Policy and snapshot.**
@@ -137,6 +156,31 @@ ENGINE requires a started attempt.
 - R-5 A limit of None means that recovery kind is never automatic. A limit of 0 means no budget-consuming
   follow-ups, while non-budget follow-ups (after STUDIO_PROCESS or HOST_RESTART) remain allowed.
 
+**Further planner rulings (R-6 and R-13 to R-20; PROPOSED with this ADR, not user decisions).** Unlike the list above
+they are not limited to UD-7; they are kept here so that every ruling is in one place.
+- R-6 The registry's reserved-field set and execution-only allowlist are the domain's objects (imported), not copies.
+- R-13 Domain contracts were frozen during M0.3a round 2: `RESERVED_CREATIVE_KEYS`, the execution-only allowlist, the
+  recovery-policy field names, the vocab members, canonical v2 and the fingerprint semantics; golden vectors unchanged.
+- R-14 A POLICY-authorized RESOURCE_ADAPTATION needs an adapted take, a known source take, an `identity_hash` equal to
+  the source's, and non-empty, lexically valid `adapted_keys` (any key outside the creative identity, not only
+  width/height/duration_s). Which keys a given policy permits is checked by the caller against the binding's policy
+  class (I-2). Otherwise the approval is HUMAN.
+- R-15 `needs_audio`: None = no constraint, True = audio required, False = audio not required (always satisfied). True on
+  IMAGE, MASK, TEXT or TIMELINE slots is rejected. "Must be silent" is not representable yet.
+- R-16 A WORKFLOW binding needs an upstream binding in a different slot and a `SlotLink` from the upstream slot to the
+  bound slot. The same-slot rule judges history; the link rule judges only ACTIVE bindings.
+- R-17 GATE_DECISION approvals are human-only for now; pre-authorized QC policies are future work.
+- R-18 (ruled; implementation pending) "Produced by a take" covers the provenance job's take (this part judges all
+  bindings) and any take whose attempts list the version (this part judges ACTIVE bindings only). An IMPORTED version
+  must not be listed by any attempt.
+- R-19 (ruled; implementation pending) `recovery.py` and `breaker.py` may receive enum type checks in their constructors
+  only; no other change to frozen contracts.
+- R-20 UD-3 ("stale only on creative-identity change") governs parameter changes: execution, model, template, engine and
+  recovery changes never stale take, version or selection approvals. Asset and slot lifecycle events (rows 16-20: upstream
+  rebinding, version retired or corrupt, incompatible slot definition, slot retired) are not parameter changes and stale
+  per the matrix accepted under I-1. A required OUTPUT slot always needs an approved SELECTION for shot approval, even with
+  `requires_selection_approval=False`; that flag governs readiness only (design A.5).
+
 **Resume.** A RESUME attempt is valid only if the artifact was listed by an earlier attempt of the same job,
 its SHA-256 matches the pinned hash, its stage key matches the job's task fingerprint and stage (the fingerprint
 must be complete), it is available, and the chain of consecutive resumes is within the maximum resume depth.
@@ -165,8 +209,9 @@ calibrated. They live in configuration or registry data, never in the domain. Th
 domain imports) are tripwires, not proofs (R-12, planner ruling, PROPOSED).
 
 ## Consequences
-- `spec_hash` is renamed and the canonical version becomes 2; no persisted data exists, so no migration.
-- Approvals stay valid across execution, model, template, engine and policy changes; the user sees advisories.
+- The single M0.3 creative hash is replaced and the canonical version becomes 2; no persisted data exists, so no migration.
+- Take, version and selection approvals stay valid across execution, model, template, engine and recovery-policy changes;
+  the user sees advisories. Only an unused adaptation approval goes stale on execution, model, template or engine changes.
 - The domain gains slots, fingerprint, invalidation and breaker modules; `studio.domain` remains standard-library
   only and uses `hashlib` for digests.
 - Until limits are set, nothing recovers automatically after an engine failure; a human re-runs.
@@ -176,5 +221,5 @@ domain imports) are tripwires, not proofs (R-12, planner ruling, PROPOSED).
 ## Open items
 - The DELIVERABLE slot owner and a frame-extraction operation (I-11, timeline milestone).
 - Calibration of K, T and any per-binding limit (I-8).
-- Whether the planner rulings R-1 to R-5 and R-8 to R-12 are confirmed as user decisions.
+- Whether the planner rulings R-1 to R-6 and R-8 to R-20 are confirmed as user decisions.
 - The converter from registry policy to the domain snapshot belongs to the scheduler milestone.
