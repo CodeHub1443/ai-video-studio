@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -703,6 +703,99 @@ def test_the_output_of_a_job_without_a_take_names_none() -> None:
     parts["jobs"] = (Job(**old),)
     parts["takes"] = ()
     assert codes(slot_bindings=(binding(),), **parts) == []
+
+
+@pytest.mark.parametrize("artifact", [False, True], ids=["output", "artifact"])
+def test_a_take_attempt_listing_an_imported_version_is_reported(artifact: bool) -> None:
+    """B-29 probes 1 and 2."""
+    parts = produced(name="ver_out")
+    made = parts["attempts"][0]
+    parts["attempts"] = (
+        replace(made, artifact_version_ids=("ver_1",))
+        if artifact
+        else replace(made, output_version_ids=("ver_out", "ver_1")),
+    )
+    parts["assets"] += (asset("ver_1"),)
+    parts["asset_versions"] += (version("ver_1"),)
+    assert codes(**parts) == ["provenance.imported_listed"]
+    found = codes(slot_bindings=(binding(),), **parts)
+    assert found == ["provenance.imported_listed", "slot.take_provenance"]
+
+
+def _from_a_job_without_a_take(
+    *, artifact: bool = False, take_lists: bool = False
+) -> dict[str, tuple[Any, ...]]:
+    """ver_1 comes from job_2, which has no take (its provenance); the job of take_1 lists it too."""
+    parts = produced(name="ver_out")
+    made = parts["attempts"][0]
+    made = (
+        replace(made, artifact_version_ids=("ver_1",))
+        if artifact
+        else replace(made, output_version_ids=("ver_out", "ver_1"))
+    )
+    parts["attempts"] = (made, succeeded("att_2", "job_2", "ver_1"))
+    parts["jobs"] += (replace(parts["jobs"][0], job_id=JobId("job_2"), take_id=None),)
+    if take_lists:
+        parts["takes"] = (replace(parts["takes"][0], output_version_ids=("ver_out", "ver_1")),)
+    provenance = Provenance(
+        origin=ProvenanceOrigin.GENERATED,
+        binding_id="c.v",
+        job_id=JobId("job_2"),
+        attempt_id=AttemptId("att_2"),
+    )
+    parts["assets"] += (asset("ver_1"),)
+    parts["asset_versions"] += (version("ver_1", provenance),)
+    return parts
+
+
+def test_a_take_listing_obliges_even_when_provenance_names_a_job_without_a_take() -> None:
+    """B-29 probe 3 (R-18)."""
+    parts = _from_a_job_without_a_take()
+    assert codes(**parts) == []
+    assert codes(slot_bindings=(binding(),), **parts) == ["slot.take_provenance"]
+    listed = _from_a_job_without_a_take(take_lists=True)
+    named = (binding(take_id="take_1"),)
+    assert codes(slot_bindings=named, **listed) == []
+    unreviewed = codes(slot_bindings=named, approvals=(selection(),), **listed)
+    assert unreviewed == ["approval.selection_review"]
+    assert codes(slot_bindings=named, approvals=(selection(), review()), **listed) == []
+
+
+def test_a_later_listing_does_not_reach_back_into_history() -> None:
+    """R-18 with PD-8: the attempt-listing part is asked of ACTIVE bindings only."""
+    parts = _from_a_job_without_a_take(artifact=True)
+    parts["assets"] += (asset("ver_2"),)
+    parts["asset_versions"] += (version("ver_2"),)
+    closed = (
+        binding(state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, supersedes_slot_binding_id="sb_1"),
+    )
+    assert codes(slot_bindings=closed, **parts) == []
+    assert codes(slot_bindings=(binding(),), **parts) == ["slot.take_provenance"]
+
+
+def test_any_take_that_produced_a_shared_version_may_be_named() -> None:
+    """Provenance names the job of take_1; the job of take_2 lists the version too."""
+    parts = produced()
+    parts["takes"] += (replace(parts["takes"][0], take_id="take_2", number=2),)
+    parts["jobs"] += (replace(parts["jobs"][0], job_id=JobId("job_2"), take_id="take_2"),)
+    parts["attempts"] += (succeeded("att_2", "job_2", "ver_1"),)
+    for take_id in ("take_1", "take_2"):
+        assert codes(slot_bindings=(binding(take_id=take_id),), **parts) == [], take_id
+    assert codes(slot_bindings=(binding(),), **parts) == ["slot.take_provenance"]
+    # a name that is valid while the binding is live stays valid when it is closed
+    closed = binding(take_id="take_2", state=WITHDRAWN)
+    assert codes(slot_bindings=(closed,), **parts) == []
+
+
+def test_a_listed_output_of_a_take_without_a_job_names_its_take() -> None:
+    """The fallback (B-29 F-2): nothing but the take itself ties the version to a take."""
+    parts = produced(TakeState.REJECTED)
+    parts["jobs"] = parts["attempts"] = ()
+    parts["asset_versions"] = (version("ver_1"),)
+    assert codes(approvals=(_rejection(),), **parts) == []
+    found = codes(slot_bindings=(binding(),), approvals=(_rejection(),), **parts)
+    assert found == ["slot.take_provenance"]
 
 
 def test_a_shot_output_take_belongs_to_that_shot() -> None:

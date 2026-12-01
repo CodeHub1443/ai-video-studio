@@ -422,6 +422,9 @@ def _check_assets(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     versions = {x.version_id: x for x in s.asset_versions}
     jobs = {x.job_id: x for x in s.jobs}
     attempts = {x.attempt_id: x for x in s.attempts}
+    listed_by_attempts = {
+        v for a in s.attempts for v in (*a.output_version_ids, *a.artifact_version_ids)
+    }
 
     for asset in s.assets:
         if asset.project_id != s.project.project_id:
@@ -505,6 +508,13 @@ def _check_assets(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 "lineage.imported_parent",
                 where,
                 "an imported version has no lineage parents",
+            )
+        if prov.origin is ProvenanceOrigin.IMPORTED and version.version_id in listed_by_attempts:
+            _issue(
+                issues,
+                "provenance.imported_listed",
+                f"{where}.provenance",
+                "an imported version is no attempt's output or artifact",
             )
 
 
