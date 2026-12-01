@@ -17,6 +17,7 @@ from studio.domain.ids import (
     ProjectId,
     SceneId,
     ShotId,
+    SlotId,
     VersionId,
 )
 from studio.domain.production import (
@@ -33,9 +34,10 @@ from studio.domain.production import (
     reserved_execution_only_keys,
 )
 from studio.domain.recovery import RecoveryPolicySnapshot, TakeOrigin
+from studio.domain.slots import Slot, SlotDirection, SlotOwnerKind
 from studio.domain.states import JobState, TakeState
 from studio.domain.validation import DomainSnapshot, validate_snapshot
-from studio.domain.vocab import Operation
+from studio.domain.vocab import MediaType, Operation
 from studio.domain.workflow import Job, TaskSpec
 
 SHA_A, SHA_B, SHA_C = "11" * 32, "22" * 32, "33" * 32
@@ -602,6 +604,18 @@ def _codes(*takes: Take, jobs: tuple[Job, ...] = ()) -> list[str]:
                 creative=creative(),
             ),
         ),
+        slots=(
+            Slot(
+                slot_id=SlotId("slot_1"),
+                project_id=ProjectId("proj_1"),
+                owner_kind=SlotOwnerKind.SHOT,
+                owner_id="shot_1",
+                role="main",
+                direction=SlotDirection.OUTPUT,
+                media_type=MediaType.IMAGE,
+                required=True,
+            ),
+        ),
         takes=takes,
         jobs=jobs,
     )
@@ -678,12 +692,12 @@ def test_adaptation_keeps_the_seed_but_may_keep_or_change_identity() -> None:
     source = take()
     adapted = take(
         take_id="take_2", number=2, origin=TakeOrigin.RESOURCE_ADAPTATION, source_take_id="take_1",
-        reason="lower resolution", seed=9,
+        reason="lower resolution", adapted_keys=("width",), seed=9,
     )  # fmt: skip
     assert "recovery.adaptation" in _codes(source, adapted)
     ok = take(
         take_id="take_2", number=2, origin=TakeOrigin.RESOURCE_ADAPTATION, source_take_id="take_1",
-        reason="lower resolution", task_fingerprint=OTHER_TASK,
+        reason="lower resolution", adapted_keys=("width",), task_fingerprint=OTHER_TASK,
     )  # fmt: skip
     assert _codes(source, ok) == []
 

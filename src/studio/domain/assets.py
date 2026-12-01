@@ -7,13 +7,14 @@ Concept map (docs/architecture.md section 6, ADR-0006):
 * ``LineageEdge``   append-only parent/child relation between versions.
 * ``AssetRef``      how production and workflow specs point at assets (optionally pinned to a version).
 
-Not here: Slot/SlotBinding (a later milestone), object-store layout, ingestion, file access. Digests of
-specs live in studio.domain.fingerprint.
+Not here: object-store layout, ingestion, file access. Slots and slot bindings (what occupies a production
+position) live in studio.domain.slots; digests of specs live in studio.domain.fingerprint.
 Where an object lives on disk is a persistence concern and is deliberately not derivable from this module.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -104,14 +105,20 @@ class MediaMetadata:
                 fail("metadata.range", f"metadata.{name}", "must be an integer >= 1")
         for name in ("duration_s", "fps"):
             value = getattr(self, name)
+            # The upper bound rejects infinity (and an integer no float can hold); NaN fails any comparison.
             if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not 0 < value <= sys.float_info.max
             ):
-                fail("metadata.range", f"metadata.{name}", "must be a number > 0")
+                fail("metadata.range", f"metadata.{name}", "must be a finite number > 0")
         _set(self, "extra", freeze_params(self.extra, "metadata.extra"))
 
 
 _VISUAL = frozenset({MediaType.IMAGE, MediaType.VIDEO, MediaType.MASK})
+
+# Media types whose metadata cannot carry audio fields.
+NO_AUDIO_MEDIA = frozenset({MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE})
 
 
 def check_metadata_for(
@@ -133,11 +140,13 @@ def check_metadata_for(
         for name in ("duration_s", "fps", "frame_count"):
             if getattr(metadata, name) is not None:
                 bad("metadata.irrelevant", f"{name} does not apply to {media_type}")
-    if media_type is MediaType.AUDIO and (
+    # Timed text may have a duration but has no frame rate or frames. A TIMELINE is deliberately allowed all of
+    # duration_s, fps and frame_count: a timeline has a rate and a length.
+    if media_type in (MediaType.AUDIO, MediaType.TEXT) and (
         metadata.fps is not None or metadata.frame_count is not None
     ):
-        bad("metadata.irrelevant", "fps/frame_count do not apply to audio")
-    if media_type in (MediaType.IMAGE, MediaType.MASK, MediaType.TEXT, MediaType.TIMELINE) and (
+        bad("metadata.irrelevant", f"fps/frame_count do not apply to {media_type}")
+    if media_type in NO_AUDIO_MEDIA and (
         metadata.audio_channels is not None or metadata.sample_rate_hz is not None
     ):
         bad("metadata.irrelevant", f"audio fields do not apply to {media_type}")

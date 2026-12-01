@@ -32,6 +32,7 @@ from studio.domain.canonical import CANONICAL_VERSION, SAFE_INT_MAX, ParamMap, f
 from studio.domain.errors import UnresolvedSpecError, ValidationIssue, fail
 from studio.domain.fingerprint import Fingerprint, FingerprintKind
 from studio.domain.ids import (
+    PARAM_KEY_RE,
     ApprovalId,
     ProjectId,
     SceneId,
@@ -454,7 +455,6 @@ class Shot:
     creative: CreativeSpec
     execution: ExecutionSpec = field(default_factory=ExecutionSpec)
     state: ShotState = ShotState.DRAFT
-    selected_take_id: TakeId | None = None
     notes: str = ""
 
     def __post_init__(self) -> None:
@@ -462,7 +462,6 @@ class Shot:
         check_id(self.scene_id, "shot.scene_id")
         _required_positive_int(self.ordinal, "shot.ordinal")
         check_text(self.title, "shot.title")
-        check_optional_id(self.selected_take_id, "shot.selected_take_id")
         check_text(self.notes, "shot.notes", allow_empty=True)
 
 
@@ -480,7 +479,8 @@ class Take:
     Infrastructure retries and resume happen *inside* a take (new attempts); creative regeneration, resource
     adaptation and reproduction each create a *new* take that points at its ``source_take_id`` (see
     ``studio.domain.recovery``). A reproduction records whether it is ``exact`` (same task fingerprint, both
-    complete) or only the same creative identity and seed.
+    complete) or only the same creative identity and seed. An adapted take names what was adapted
+    (``adapted_keys``).
     """
 
     take_id: TakeId
@@ -496,6 +496,7 @@ class Take:
     exact: bool | None = None  # REPRODUCTION only
     output_version_ids: tuple[VersionId, ...] = ()
     adaptation_approval_id: ApprovalId | None = None
+    adapted_keys: tuple[str, ...] = ()  # RESOURCE_ADAPTATION only: what was adapted
 
     def __post_init__(self) -> None:
         check_id(self.take_id, "take.take_id")
@@ -562,8 +563,43 @@ class Take:
                 "take.adaptation_approval_id",
                 "only adapted takes carry one",
             )
+        keys = tuple(self.adapted_keys)
+        if not all(isinstance(k, str) and PARAM_KEY_RE.fullmatch(k) for k in keys) or len(
+            set(keys)
+        ) != len(keys):
+            fail("take.adapted_keys", "take.adapted_keys", "unique parameter keys")
+        if (self.origin is TakeOrigin.RESOURCE_ADAPTATION) != bool(keys):
+            fail(
+                "take.adapted_keys",
+                "take.adapted_keys",
+                "an adapted take names its adapted keys, and only an adapted take does",
+            )
+        _set(self, "adapted_keys", keys)
 
         if self.state in _NO_OUTPUT_STATES and self.output_version_ids:
             fail("take.outputs", "take.output_version_ids", f"a {self.state} take has no outputs")
         if self.state in (TakeState.PRODUCED, TakeState.APPROVED) and not self.output_version_ids:
             fail("take.outputs", "take.output_version_ids", f"a {self.state} take needs outputs")
+
+
+def check_adapted_keys(
+    take: Take, execution_only_keys: Collection[str], path: str = "take"
+) -> tuple[ValidationIssue, ...]:
+    """Caller-side check of an adapted take's keys against what the binding's policy class permits (I-2).
+
+    ``execution_only_keys`` is passed in, as for ``check_parameter_partition``: the domain does not read the
+    registry. A reserved field outside the ``width``/``height``/``duration_s`` allowlist is always part of the
+    creative identity, so it can never be adapted, whatever the list says."""
+    declared = set(execution_only_keys)
+    issues: list[ValidationIssue] = []
+    for key in sorted(take.adapted_keys):
+        where = f"{path}.adapted_keys.{key}"
+        if key in RESERVED_CREATIVE_KEYS - RESERVED_EXECUTION_ONLY_ALLOWED:
+            issues.append(
+                ValidationIssue("take.adapted_key_creative", where, "part of the creative identity")
+            )
+        elif key not in declared:
+            issues.append(
+                ValidationIssue("take.adapted_key_undeclared", where, "not declared execution-only")
+            )
+    return tuple(issues)

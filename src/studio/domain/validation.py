@@ -4,8 +4,9 @@
 ``ValidationIssue`` values (it does not stop at the first and never raises for content problems). Field-level
 rules live in each entity's constructor; this module checks what needs several entities at once.
 
-Pure: no persistence, no execution, no clock, no I/O. Rules about *policy* (what an unknown license blocks,
-who may approve what) are intentionally absent; see ADR-0010 for the open items.
+Pure: no persistence, no execution, no clock, no I/O. Slot structure is checked by studio.domain.slots and
+called from here. Of the approval rules, only the authority rules of design D.3 are enforced; what a policy
+permits and what unknown rights block are not decided here (ADR-0010 U-1, U-5).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from studio.domain.assets import (
@@ -37,6 +39,16 @@ from studio.domain.recovery import (
     resumes_used,
     retries_used,
 )
+from studio.domain.slots import (
+    Slot,
+    SlotBinding,
+    SlotDirection,
+    SlotLink,
+    SlotOwnerKind,
+    SlotState,
+    approved_selections,
+    check_slot_structure,
+)
 from studio.domain.states import (
     ACTIVE_JOB_STATE_FOR_ATTEMPT,
     ATTEMPT_TRANSITIONS,
@@ -47,10 +59,12 @@ from studio.domain.states import (
     GateState,
     JobState,
     ShotState,
+    SlotBindingState,
     TakeState,
 )
 from studio.domain.workflow import (
     Approval,
+    ApprovalAuthority,
     ApprovalPurpose,
     ApprovalSubjectKind,
     Attempt,
@@ -60,6 +74,7 @@ from studio.domain.workflow import (
     NodeKind,
     NodeRef,
     WorkflowGraph,
+    approval_valid_at,
 )
 
 
@@ -79,11 +94,15 @@ class DomainSnapshot:
     gates: tuple[Gate, ...] = ()
     dependencies: tuple[Dependency, ...] = ()
     approvals: tuple[Approval, ...] = ()
+    slots: tuple[Slot, ...] = ()
+    slot_bindings: tuple[SlotBinding, ...] = ()
+    slot_links: tuple[SlotLink, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
             "scenes", "shots", "takes", "assets", "asset_versions", "lineage",
             "jobs", "attempts", "gates", "dependencies", "approvals",
+            "slots", "slot_bindings", "slot_links",
         ):  # fmt: skip
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
@@ -122,9 +141,11 @@ def validate_snapshot(snapshot: DomainSnapshot) -> tuple[ValidationIssue, ...]:
         _check_assets,
         _check_workflow,
         _check_recovery,
+        _check_approvals,
         _check_cross,
     ):
         check(snapshot, issues)
+    issues.extend(check_slot_structure(snapshot))
     return tuple(issues)
 
 
@@ -146,6 +167,8 @@ def _check_ids(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     _unique(issues, "attempts", (x.attempt_id for x in s.attempts))
     _unique(issues, "gates", (x.gate_id for x in s.gates))
     _unique(issues, "approvals", (x.approval_id for x in s.approvals))
+    _unique(issues, "slots", (x.slot_id for x in s.slots))
+    _unique(issues, "slot_bindings", (x.slot_binding_id for x in s.slot_bindings))
 
     scene_numbers: dict[str, list[int]] = defaultdict(list)
     for scene in s.scenes:
@@ -180,6 +203,8 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     versions = {x.version_id: x for x in s.asset_versions}
     assets = {x.asset_id: x for x in s.assets}
     approvals = {x.approval_id: x for x in s.approvals}
+    starts = _first_starts(s)
+    selected = approved_selections(s)
 
     for scene in s.scenes:
         if scene.project_id != project_id:
@@ -190,42 +215,22 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             _issue(issues, "ref.missing", f"{where}.scene_id", f"unknown scene {shot.scene_id}")
         _check_asset_refs(issues, where, shot.creative.references, assets, versions)
         shot_takes = [t for t in s.takes if t.shot_id == shot.shot_id]
-        if shot.selected_take_id is not None:
-            selected = takes.get(shot.selected_take_id)
-            if selected is None:
-                _issue(
-                    issues,
-                    "ref.missing",
-                    f"{where}.selected_take_id",
-                    f"unknown take {shot.selected_take_id}",
-                )
-            elif selected.shot_id != shot.shot_id:
-                _issue(
-                    issues,
-                    "ref.mismatch",
-                    f"{where}.selected_take_id",
-                    "take belongs to another shot",
-                )
-            elif selected.state not in (TakeState.PRODUCED, TakeState.APPROVED):
-                _issue(
-                    issues,
-                    "state.selected_take",
-                    f"{where}.selected_take_id",
-                    f"selected take is {selected.state}",
-                )
-        if shot.state is ShotState.APPROVED:
-            selected = takes.get(shot.selected_take_id) if shot.selected_take_id else None
-            if selected is None or selected.state is not TakeState.APPROVED:
-                _issue(
-                    issues,
-                    "state.shot_approved",
-                    where,
-                    "an approved shot needs an approved selected take",
-                )
-        if shot.state is ShotState.IN_REVIEW and not any(
-            t.state in (TakeState.PRODUCED, TakeState.APPROVED) for t in shot_takes
-        ):
-            _issue(issues, "state.shot_review", where, "in review without a produced take")
+        # Design A.5. A shot filled only by imports can be APPROVED here, though the state table reaches
+        # APPROVED only through IN_REVIEW, which needs a take: known gap T-11.
+        complete = _shot_selection_complete(s, shot, takes, selected)
+        if shot.state is ShotState.APPROVED and not complete:
+            _issue(
+                issues,
+                "state.shot_approved",
+                where,
+                "an approved shot needs every required output slot filled, with an approved selection"
+                " of an approved take",
+            )
+        if shot.state is ShotState.IN_REVIEW:
+            if not any(t.state in (TakeState.PRODUCED, TakeState.APPROVED) for t in shot_takes):
+                _issue(issues, "state.shot_review", where, "in review without a produced take")
+            elif complete:
+                _issue(issues, "state.shot_review", where, "in review with a complete selection")
         if shot.state is ShotState.GENERATING and not any(
             t.state in (TakeState.PLANNED, TakeState.GENERATING) for t in shot_takes
         ):
@@ -268,16 +273,70 @@ def _check_production(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                         f"{where}.adaptation_approval_id",
                         "approval is not for this adaptation",
                     )
-                if (
-                    take.state not in (TakeState.PLANNED, TakeState.CANCELED)
-                    and approval.state is not ApprovalState.APPROVED
-                ):
+                # As of the first start of the take's job (DM-2): later staleness does not reach back.
+                # If nothing has started, a live take past 'planned' needs an approval in force now. A take that
+                # failed without a start (admission refused) used no approval, like a canceled one.
+                started = starts.get(take.take_id)
+                if started is not None:
+                    in_force = approval_valid_at(approval, started)
+                else:
+                    in_force = (
+                        take.state in (TakeState.PLANNED, TakeState.CANCELED, TakeState.FAILED)
+                        or approval.state is ApprovalState.APPROVED
+                    )
+                if not in_force:
                     _issue(
                         issues,
                         "state.adaptation",
                         where,
                         "adapted take progressed without an approved adaptation",
                     )
+
+
+def _shot_selection_complete(
+    s: DomainSnapshot, shot: Shot, takes: Mapping[Any, Take], selected: set[str]
+) -> bool:
+    """Every required active OUTPUT slot of the shot (at least one: never vacuously true) has active bindings,
+    each with a current selection approval and, where it names a take, an approved take."""
+    required = [
+        x
+        for x in s.slots
+        if x.owner_kind is SlotOwnerKind.SHOT
+        and x.owner_id == shot.shot_id
+        and x.direction is SlotDirection.OUTPUT
+        and x.state is SlotState.ACTIVE
+        and x.required
+    ]
+    for slot in required:
+        active = [
+            b
+            for b in s.slot_bindings
+            if b.slot_id == slot.slot_id and b.state is SlotBindingState.ACTIVE
+        ]
+        if not active:
+            return False
+        for bound in active:
+            if bound.slot_binding_id not in selected:
+                return False
+            if bound.take_id is not None:
+                take = takes.get(bound.take_id)
+                if take is None or take.state is not TakeState.APPROVED:
+                    return False
+    return bool(required)
+
+
+def _first_starts(s: DomainSnapshot) -> dict[str, datetime]:
+    """For each take, the earliest ``started_at`` among the attempts of its job (attempt #1 may have been
+    interrupted before it started)."""
+    take_of_job = {j.job_id: j.take_id for j in s.jobs if j.take_id is not None}
+    starts: dict[str, datetime] = {}
+    for attempt in s.attempts:
+        take_id = take_of_job.get(attempt.job_id)
+        if take_id is None or attempt.started_at is None:
+            continue
+        if take_id not in starts or attempt.started_at < starts[take_id]:
+            starts[take_id] = attempt.started_at
+    return starts
 
 
 def _check_take_source(
@@ -404,13 +463,35 @@ def _check_assets(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                     f"{where}.provenance.attempt_id",
                     f"unknown attempt {prov.attempt_id}",
                 )
-            elif attempt.job_id != prov.job_id:
-                _issue(
-                    issues,
-                    "ref.mismatch",
-                    f"{where}.provenance.attempt_id",
-                    "attempt belongs to another job",
-                )
+            else:
+                if attempt.job_id != prov.job_id:
+                    _issue(
+                        issues,
+                        "ref.mismatch",
+                        f"{where}.provenance.attempt_id",
+                        "attempt belongs to another job",
+                    )
+                # DM-11: only a succeeded attempt has outputs, only a terminal one intermediate artifacts.
+                listed = (*attempt.output_version_ids, *attempt.artifact_version_ids)
+                if version.version_id not in listed:
+                    _issue(
+                        issues,
+                        "provenance.attempt_output",
+                        f"{where}.provenance.attempt_id",
+                        "the attempt does not list this version",
+                    )
+        producer = None if prov.job_id is None else jobs.get(prov.job_id)
+        if (
+            producer is not None
+            and prov.identity_hash is not None
+            and prov.identity_hash != producer.identity_hash
+        ):
+            _issue(
+                issues,
+                "provenance.identity_hash_mismatch",
+                f"{where}.provenance.identity_hash",
+                "differs from the producing job",
+            )
         if prov.origin is ProvenanceOrigin.DERIVED and parents_of[version.version_id] == 0:
             _issue(
                 issues,
@@ -436,7 +517,9 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     gates = {x.gate_id: x for x in s.gates}
     takes = {x.take_id: x for x in s.takes}
     versions = {x.version_id: x for x in s.asset_versions}
+    assets = {x.asset_id: x for x in s.assets}
     approvals = {x.approval_id: x for x in s.approvals}
+    slot_bindings = {x.slot_binding_id for x in s.slot_bindings}
     attempts_by_job: dict[str, list[Attempt]] = defaultdict(list)
     for attempt in s.attempts:
         attempts_by_job[attempt.job_id].append(attempt)
@@ -469,14 +552,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 seed = job.task.creative.seed
                 if seed is not None and seed != take.seed:
                     _issue(issues, "ref.seed_mismatch", where, "job and take disagree on seed")
-        for ref in job.task.creative.references:
-            if ref.version_id is not None and ref.version_id not in versions:
-                _issue(
-                    issues,
-                    "ref.missing",
-                    f"{where}.task.references[{ref.role}]",
-                    f"unknown version {ref.version_id}",
-                )
+        _check_job_inputs(issues, where, job, assets, versions)
         _check_job_attempts(
             issues, where, job, sorted(attempts_by_job.get(job.job_id, ()), key=lambda a: a.number)
         )
@@ -585,6 +661,7 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             ApprovalSubjectKind.TAKE: lambda i: i in takes,
             ApprovalSubjectKind.ASSET_VERSION: lambda i: i in versions,
             ApprovalSubjectKind.GATE: lambda i: i in gates,
+            ApprovalSubjectKind.SLOT_BINDING: lambda i: i in slot_bindings,
         }
         if not exists[subject.kind](subject.subject_id):
             _issue(
@@ -592,6 +669,30 @@ def _check_workflow(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 "ref.missing",
                 f"{where}.subject",
                 f"unknown {subject.kind} {subject.subject_id}",
+            )
+
+
+def _check_job_inputs(
+    issues: list[ValidationIssue],
+    where: str,
+    job: Job,
+    assets: Mapping[Any, Asset],
+    versions: Mapping[Any, AssetVersion],
+) -> None:
+    """The task's references: asset, version and pinned hash agree (DM-3), and past QUEUED every pinned input
+    is available. A finished job is history: retiring its input later does not invalidate it."""
+    references = job.task.creative.references
+    _check_asset_refs(issues, f"{where}.task", references, assets, versions)
+    if job.state is JobState.QUEUED or JOB_TRANSITIONS.is_terminal(job.state):
+        return
+    for ref in references:
+        version = None if ref.version_id is None else versions.get(ref.version_id)
+        if version is not None and version.state is not AssetState.AVAILABLE:
+            _issue(
+                issues,
+                "state.job_input",
+                f"{where}.task.references[{ref.role}]",
+                f"a {job.state} job reads a version that is {version.state}",
             )
 
 
@@ -625,8 +726,11 @@ def _check_job_attempts(
                 "a failure record is only for a job that failed without a failing attempt",
             )
 
-    if job.state in (JobState.QUEUED, JobState.BLOCKED) and ordered:
-        _issue(issues, "state.job_attempts", where, f"a {job.state} job has no attempts")
+    if job.state is JobState.QUEUED and ordered:
+        _issue(issues, "state.job_attempts", where, "a queued job has no attempts")
+    # READY -> BLOCKED keeps the history (DM-1), but nothing may still be running.
+    if job.state is JobState.BLOCKED and live:
+        _issue(issues, "state.job_attempts", where, "a blocked job has no live attempt")
     if JOB_TRANSITIONS.is_terminal(job.state) and live:
         _issue(issues, "state.job_attempts", where, f"a {job.state} job has a non-terminal attempt")
     if last is not None:
@@ -793,6 +897,54 @@ def _check_resume(
         )
 
 
+# ---------------------------------------------------------------- approvals (design D.1, D.3)
+
+_CURRENT_APPROVAL_STATES = (ApprovalState.PENDING, ApprovalState.APPROVED, ApprovalState.REJECTED)
+
+
+def _check_approvals(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
+    takes: dict[str, Take] = {x.take_id: x for x in s.takes}
+    current: Counter[tuple[str, str, str]] = Counter()
+    for approval in s.approvals:
+        subject = approval.subject
+        if approval.state in _CURRENT_APPROVAL_STATES:
+            current[(subject.kind.value, subject.subject_id, approval.purpose.value)] += 1
+        if (
+            approval.purpose is ApprovalPurpose.RESOURCE_ADAPTATION
+            and approval.authority is ApprovalAuthority.PRE_AUTHORIZED_POLICY
+            and approval.state is not ApprovalState.CANCELED
+        ):
+            take = takes.get(subject.subject_id)
+            if take is not None and not _policy_may_adapt(take, takes):
+                _issue(
+                    issues,
+                    "approval.adaptation_authority",
+                    f"approvals[{approval.approval_id}]",
+                    "a policy may authorize only an adapted take whose identity_hash equals its"
+                    " source's; otherwise the approval is human",
+                )
+    for (kind, subject_id, purpose), count in sorted(current.items()):
+        if count > 1:
+            _issue(
+                issues,
+                "approval.multiple_current",
+                f"{kind}[{subject_id}].{purpose}",
+                f"{count} current approvals for one subject and purpose",
+            )
+
+
+def _policy_may_adapt(take: Take, takes: Mapping[Any, Take]) -> bool:
+    """R-14: an adapted take with named keys, a known source and an unchanged creative identity. Which keys a
+    policy permits is the caller's check (``check_adapted_keys``)."""
+    source = takes.get(take.source_take_id or "")
+    return (
+        take.origin is TakeOrigin.RESOURCE_ADAPTATION
+        and bool(take.adapted_keys)
+        and source is not None
+        and take.identity_hash == source.identity_hash
+    )
+
+
 # ---------------------------------------------------------------- production <-> workflow
 
 
@@ -844,4 +996,13 @@ def _check_cross(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 "state.take_approval",
                 where,
                 "an approved take needs an approved content review",
+            )
+        if take.state is TakeState.REJECTED and not any(
+            a.state is ApprovalState.REJECTED for a in approvals_for_take.get(take.take_id, ())
+        ):
+            _issue(
+                issues,
+                "state.take_rejection",
+                where,
+                "a rejected take needs a rejected content review",
             )

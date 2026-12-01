@@ -10,7 +10,7 @@ from typing import NoReturn
 @dataclass(frozen=True)
 class ValidationIssue:
     """One validation finding. ``code`` is a stable machine-readable id, ``path`` locates the subject
-    (e.g. ``shots[shot_1].selected_take_id``), ``message`` is for humans."""
+    (e.g. ``slot_bindings[sb_1].take_id``), ``message`` is for humans."""
 
     code: str
     path: str

@@ -1,7 +1,9 @@
-"""Domain model and state vocabulary (M0.3). Pure data contracts: no persistence, execution, I/O or engines.
+"""Domain model and state vocabulary (M0.3, M0.3a). Pure data contracts: no persistence, execution, I/O or
+engines.
 
 Standard library only. Independent of ComfyUI, LTX, FFmpeg, pydantic and the studio configuration/registry.
-See docs/domain-model.md and docs/adr/0010-domain-model-and-state-definitions.md.
+See docs/domain-model.md, docs/adr/0010-domain-model-and-state-definitions.md and
+docs/adr/0011-slots-fingerprints-recovery.md.
 """
 
 from studio.domain.assets import (
@@ -62,6 +64,18 @@ from studio.domain.fingerprint import (
     stage_key,
     task_payload,
 )
+from studio.domain.invalidation import (
+    CREATIVE_CHANGES,
+    INVALIDATION_MATRIX,
+    ApprovalTarget,
+    ChangeKind,
+    Effect,
+    IdentityView,
+    advisory_reasons,
+    classify_changes,
+    shot_state_after_apply,
+    stale_reasons,
+)
 from studio.domain.production import (
     CreativeSpec,
     ExecutionSpec,
@@ -70,6 +84,7 @@ from studio.domain.production import (
     Scene,
     Shot,
     Take,
+    check_adapted_keys,
     check_parameter_partition,
     duration_ms_from_seconds,
     reserved_execution_only_keys,
@@ -97,6 +112,23 @@ from studio.domain.recovery import (
     resumes_used,
     retries_used,
 )
+from studio.domain.slots import (
+    FPS_MATCH_TOLERANCE,
+    Cardinality,
+    Slot,
+    SlotBinder,
+    SlotBinding,
+    SlotConstraints,
+    SlotDirection,
+    SlotLink,
+    SlotLinkRelation,
+    SlotOwnerKind,
+    SlotState,
+    check_slot_readiness,
+    check_slot_structure,
+    slot_compatibility,
+    stale_continuity_bindings,
+)
 from studio.domain.states import (
     ALL_TABLES,
     ApprovalState,
@@ -106,6 +138,7 @@ from studio.domain.states import (
     JobState,
     ProjectState,
     ShotState,
+    SlotBindingState,
     TakeState,
     TransitionTable,
     check_all_tables,
@@ -127,10 +160,39 @@ from studio.domain.workflow import (
     NodeRef,
     TaskSpec,
     WorkflowGraph,
+    approval_valid_at,
     check_job_transition,
 )
 
 __all__ = [
+    "CREATIVE_CHANGES",
+    "FPS_MATCH_TOLERANCE",
+    "INVALIDATION_MATRIX",
+    "ApprovalTarget",
+    "Cardinality",
+    "ChangeKind",
+    "Effect",
+    "IdentityView",
+    "Slot",
+    "SlotBinder",
+    "SlotBinding",
+    "SlotBindingState",
+    "SlotConstraints",
+    "SlotDirection",
+    "SlotLink",
+    "SlotLinkRelation",
+    "SlotOwnerKind",
+    "SlotState",
+    "advisory_reasons",
+    "approval_valid_at",
+    "check_adapted_keys",
+    "check_slot_readiness",
+    "check_slot_structure",
+    "classify_changes",
+    "shot_state_after_apply",
+    "slot_compatibility",
+    "stale_continuity_bindings",
+    "stale_reasons",
     "ALL_TABLES",
     "CANONICAL_VERSION",
     "SAFE_INT_MAX",

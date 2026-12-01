@@ -10,7 +10,7 @@ Provenance of the vocabularies:
   errors block export"). They are NOT approved and may change.
 
 ``check_table_integrity`` verifies a table against its enum (every state has a row, every target is a state,
-all states reachable from the initial one). It is a pure function meant for the first authorized test run; it is
+all states reachable from the initial one). It is a pure function that the tests call (check_all_tables); it is
 deliberately not executed at import time.
 """
 
@@ -37,7 +37,7 @@ class ShotState(StrEnum):
     READY = "ready"  # spec complete, no take in flight
     GENERATING = "generating"  # at least one take planned or generating
     IN_REVIEW = "in_review"  # at least one take produced, awaiting a decision
-    APPROVED = "approved"  # the selected take is approved
+    APPROVED = "approved"  # every required output slot has an approved selection
     CANCELED = "canceled"
 
 
@@ -79,8 +79,14 @@ class ApprovalState(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
-    STALE = "stale"  # the approved/rejected subject was superseded (e.g. by plan apply)
+    STALE = "stale"  # what was pending or approved no longer applies (invalidation.py)
     CANCELED = "canceled"
+
+
+class SlotBindingState(StrEnum):
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"  # replaced by a later binding
+    WITHDRAWN = "withdrawn"  # unbound without a replacement
 
 
 class GateState(StrEnum):
@@ -187,7 +193,9 @@ SHOT_TRANSITIONS = _table(
         ShotState.DRAFT: (ShotState.READY, ShotState.CANCELED),
         ShotState.READY: (ShotState.GENERATING, ShotState.DRAFT, ShotState.CANCELED),
         ShotState.GENERATING: (ShotState.IN_REVIEW, ShotState.READY, ShotState.CANCELED),
-        # DRAFT from review/approved = the spec was edited by plan apply (approvals become stale).
+        # IN_REVIEW and APPROVED are left on a plan edit only when the creative identity changed or a slot was
+        # retired (invalidation rows 1-10 and 20): READY if the new spec is resolvable, DRAFT if not. An
+        # execution-only change is advisory and moves nothing (invalidation.shot_state_after_apply).
         ShotState.IN_REVIEW: (
             ShotState.APPROVED,
             ShotState.GENERATING,
@@ -198,6 +206,7 @@ SHOT_TRANSITIONS = _table(
         ShotState.APPROVED: (
             ShotState.IN_REVIEW,  # approval went stale
             ShotState.GENERATING,  # creative regeneration of an approved shot
+            ShotState.READY,  # the creative identity changed; no take in flight
             ShotState.DRAFT,
             ShotState.CANCELED,
         ),
@@ -298,8 +307,10 @@ APPROVAL_TRANSITIONS = _table(
             ApprovalState.CANCELED,
         ),
         # A decision is never edited; a different decision is a new approval record (append-only history).
+        # A rejection is final (DM-8), like the REJECTED take. So STALE is reached only from PENDING or
+        # APPROVED, and a STALE record with ``decided_at`` set was an approval.
         ApprovalState.APPROVED: (ApprovalState.STALE,),
-        ApprovalState.REJECTED: (ApprovalState.STALE,),
+        ApprovalState.REJECTED: (),
         ApprovalState.STALE: (),
         ApprovalState.CANCELED: (),
     },
@@ -336,6 +347,17 @@ ASSET_TRANSITIONS = _table(
     },
 )
 
+# Bindings are append-only history: a binding only ever leaves ACTIVE.
+SLOT_BINDING_TRANSITIONS = _table(
+    "slot_binding",
+    SlotBindingState.ACTIVE,
+    {
+        SlotBindingState.ACTIVE: (SlotBindingState.SUPERSEDED, SlotBindingState.WITHDRAWN),
+        SlotBindingState.SUPERSEDED: (),
+        SlotBindingState.WITHDRAWN: (),
+    },
+)
+
 ALL_TABLES: Mapping[str, tuple[TransitionTable, type[StrEnum]]] = MappingProxyType(
     {
         "project": (PROJECT_TRANSITIONS, ProjectState),
@@ -346,6 +368,7 @@ ALL_TABLES: Mapping[str, tuple[TransitionTable, type[StrEnum]]] = MappingProxyTy
         "approval": (APPROVAL_TRANSITIONS, ApprovalState),
         "gate": (GATE_TRANSITIONS, GateState),
         "asset_version": (ASSET_TRANSITIONS, AssetState),
+        "slot_binding": (SLOT_BINDING_TRANSITIONS, SlotBindingState),
     }
 )
 
@@ -369,7 +392,7 @@ RESOLVED_REQUIRED_JOB_STATES: frozenset[JobState] = frozenset(
 
 
 def check_all_tables() -> tuple[ValidationIssue, ...]:
-    """Integrity check of every table (pure; intended for the first authorized test run)."""
+    """Integrity check of every table (pure; not run at import time)."""
     issues: list[ValidationIssue] = []
     for table, enum_cls in ALL_TABLES.values():
         issues.extend(check_table_integrity(table, enum_cls))
