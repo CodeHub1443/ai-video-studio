@@ -8,8 +8,8 @@ ComfyUI (images), the independent LTX-2.5 streaming runtime (video + audio), and
 - **M0.3a part 1** (canonical form v2, fingerprints, identity fields, recovery rules, crash-loop breaker) and the
   **configuration and registry work** (guard hardening, test-settings isolation, registry recovery fields,
   breaker configuration) are merged into `main`.
-- **M0.3a part 2** (Slot/SlotBinding, approvals and invalidation) is in progress. `docs/domain-model.md` is
-  updated after it.
+- **M0.3a part 2** (slots, approvals, invalidation) is merged into `main`, and `docs/domain-model.md` is current. The
+  remaining M0.3a work is domain hardening (in progress).
 - Tests are under `tests/` and run in the shared development environment (below).
 - The Git baseline exists, with a private remote.
 - No engine integration, persistence or scheduler exists yet, and M0.4 has not started. Resource requirements
@@ -24,7 +24,8 @@ requirements/           dev.lock.txt: exact versions of the shared development e
 src/studio/versions.py  single schema version
 src/studio/config/      settings, paths, pinned namespaces, access policy, real-path guard, hardware profile, checks
 src/studio/registry/    engine/model/binding schema, loader, static compatibility checks
-src/studio/domain/      stdlib-only entities, state tables, recovery rules, breaker, canonical form, fingerprints, validation
+src/studio/domain/      stdlib-only entities, state tables, recovery rules, breaker, canonical form, fingerprints,
+                        slots, approvals, invalidation, validation
 config/                 studio.toml, studio.test.toml, hardware/, registry/{engines,models,bindings}/
 tests/                  config, registry and domain tests
 docs/                   architecture.md, configuration.md, registry.md, security-model.md, domain-model.md, adr/, design/
