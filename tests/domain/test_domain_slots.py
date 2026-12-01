@@ -565,6 +565,43 @@ def test_history_outlives_a_change_of_cardinality() -> None:
         assert _chain(*backwards, slots=slots) == ["slot.supersession"]
 
 
+def test_a_collection_that_became_single_is_rebound_from_its_previous_sequence() -> None:
+    """T-25: what the history rules accept and refuse after ORDERED_MANY -> ONE."""
+    third = binding("sb_3", "ver_3", sequence=3)
+    # the live item was the last one: it is superseded directly
+    last = (
+        binding(position=1, state=WITHDRAWN),
+        binding("sb_2", "ver_2", sequence=2, position=2, state=SUPERSEDED),
+        replace(third, supersedes_slot_binding_id="sb_2"),
+    )
+    assert _chain(*last) == []
+    # the live item was not the last one: it cannot be superseded
+    reach = (
+        binding(position=1, state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, position=2, state=WITHDRAWN),
+        replace(third, supersedes_slot_binding_id="sb_1"),
+    )
+    assert _chain(*reach) == ["slot.supersession"]
+    # withdraw it first, then bind afresh
+    fresh = (
+        binding(position=1, state=WITHDRAWN),
+        binding("sb_2", "ver_2", sequence=2, position=2, state=WITHDRAWN),
+        third,
+    )
+    assert _chain(*fresh) == []
+
+
+def test_crossed_supersession_in_closed_history_is_not_flagged() -> None:
+    """T-25: a known limit, also for a single slot that was never redefined."""
+    crossed = (
+        binding(state=SUPERSEDED),
+        binding("sb_2", "ver_2", sequence=2, state=SUPERSEDED),
+        binding("sb_3", "ver_3", sequence=3, state=WITHDRAWN, supersedes_slot_binding_id="sb_1"),
+        binding("sb_4", "ver_4", sequence=4, state=WITHDRAWN, supersedes_slot_binding_id="sb_2"),
+    )
+    assert _chain(*crossed) == []
+
+
 def test_the_active_binding_of_a_single_slot_is_its_latest() -> None:
     rows = (binding(), binding("sb_2", "ver_2", sequence=2, state=WITHDRAWN))
     assert _chain(*rows) == ["slot.active_not_latest"]

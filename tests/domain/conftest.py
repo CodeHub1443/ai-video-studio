@@ -10,12 +10,19 @@ from __future__ import annotations
 import atexit
 import tempfile
 
-from hypothesis import settings
+from hypothesis import HealthCheck, settings
 from hypothesis.configuration import set_hypothesis_home_dir
 
 _storage = tempfile.TemporaryDirectory(prefix="studio-hypothesis-")
 atexit.register(_storage.cleanup)
 set_hypothesis_home_dir(_storage.name)
 
-settings.register_profile("domain", database=None, derandomize=True, deadline=None)
+# too_slow only (T-24): it times input generation against the wall clock, so a loaded machine fails at random.
+settings.register_profile(
+    "domain",
+    database=None,
+    derandomize=True,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
 settings.load_profile("domain")

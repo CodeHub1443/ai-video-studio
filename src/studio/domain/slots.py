@@ -554,7 +554,12 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
 
 def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     """Numbering, supersession and positions of each slot's bindings. Cardinality and positions are judged for
-    ACTIVE bindings only: a slot may be redefined later, and history is not re-judged (PD-8)."""
+    ACTIVE bindings only: a slot may be redefined later, and history is not re-judged (PD-8).
+
+    Two consequences. After ORDERED_MANY -> ONE a live binding must supersede the previous sequence, so a live
+    item that is not the last one cannot be superseded: withdraw it first, then bind afresh. And since closed
+    bindings may reach further back, crossed supersession in the closed history of a ONE slot that was never
+    redefined is not flagged."""
     slots = {x.slot_id: x for x in s.slots}
     by_id = {x.slot_binding_id: x for x in s.slot_bindings}
     histories: dict[str, list[SlotBinding]] = defaultdict(list)
