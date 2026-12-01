@@ -32,6 +32,7 @@ from studio.domain.ids import (
     SlotId,
     TakeId,
     VersionId,
+    check_enum,
     check_id,
     check_optional_id,
     check_sha256,
@@ -46,7 +47,7 @@ from studio.domain.states import (
     TakeState,
 )
 from studio.domain.vocab import MediaType
-from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind, check_enum
+from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind
 
 if TYPE_CHECKING:
     from studio.domain.validation import DomainSnapshot

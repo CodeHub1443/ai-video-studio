@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from enum import StrEnum
 from typing import NewType
 
 from studio.domain.errors import fail
@@ -89,3 +90,14 @@ def check_unique_ids(values: Iterable[object], path: str) -> tuple[str, ...]:
     if len(set(checked)) != len(checked):
         fail("id.duplicate", path, "contains duplicate ids")
     return checked
+
+
+def check_enum(value: object, kind: type[StrEnum], path: str) -> None:
+    """A raw string equals its enum member but is not it, so it would slip past the ``is`` checks of the rules."""
+    if not isinstance(value, kind):
+        fail(path, path, f"expected a {kind.__name__}")
+
+
+def check_optional_enum(value: object, kind: type[StrEnum], path: str) -> None:
+    if value is not None:
+        check_enum(value, kind, path)

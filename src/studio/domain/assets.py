@@ -31,6 +31,7 @@ from studio.domain.ids import (
     JobId,
     ProjectId,
     VersionId,
+    check_enum,
     check_id,
     check_optional_id,
     check_registry_id,
@@ -176,6 +177,7 @@ class Provenance:
     original_name: str | None = None  # file name at the source, informational only
 
     def __post_init__(self) -> None:
+        check_enum(self.origin, ProvenanceOrigin, "provenance.origin")
         if self.binding_id is not None:
             check_registry_id(self.binding_id, "provenance.binding_id")
         check_optional_id(self.job_id, "provenance.job_id")
@@ -253,6 +255,7 @@ class RightsInfo:
     notes: str = ""
 
     def __post_init__(self) -> None:
+        check_enum(self.commercial_use, CommercialUse, "rights.commercial_use")
         for name in ("license_id", "rights_holder", "terms_url"):
             value = getattr(self, name)
             if value is not None:
@@ -286,6 +289,7 @@ class Asset:
     def __post_init__(self) -> None:
         check_id(self.asset_id, "asset.asset_id")
         check_id(self.project_id, "asset.project_id")
+        check_enum(self.media_type, MediaType, "asset.media_type")
         check_text(self.name, "asset.name")
 
 
@@ -306,6 +310,7 @@ class AssetVersion:
     def __post_init__(self) -> None:
         check_id(self.version_id, "version.version_id")
         check_id(self.asset_id, "version.asset_id")
+        check_enum(self.state, AssetState, "version.state")
         if (
             isinstance(self.version_number, bool)
             or not isinstance(self.version_number, int)
@@ -331,6 +336,7 @@ class LineageEdge:
     def __post_init__(self) -> None:
         check_id(self.parent_version_id, "lineage.parent_version_id")
         check_id(self.child_version_id, "lineage.child_version_id")
+        check_enum(self.relation, LineageRelation, "lineage.relation")
         if self.parent_version_id == self.child_version_id:
             fail("lineage.self_edge", "lineage", "a version cannot descend from itself")
         if self.role is not None:

@@ -39,6 +39,7 @@ from studio.domain.ids import (
     ShotId,
     TakeId,
     VersionId,
+    check_enum,
     check_id,
     check_optional_id,
     check_registry_id,
@@ -214,6 +215,7 @@ class CreativeSpec:
     parameters: ParamMap = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        check_enum(self.operation, Operation, "creative.operation")
         if self.binding_id is not None:
             check_registry_id(self.binding_id, "creative.binding_id")
         for name in ("prompt", "negative_prompt"):
@@ -426,6 +428,7 @@ class Project:
     def __post_init__(self) -> None:
         check_id(self.project_id, "project.project_id")
         check_slug(self.slug, "project.slug")
+        check_enum(self.state, ProjectState, "project.state")
         check_text(self.title, "project.title")
         check_text(self.description, "project.description", allow_empty=True)
 
@@ -460,6 +463,7 @@ class Shot:
     def __post_init__(self) -> None:
         check_id(self.shot_id, "shot.shot_id")
         check_id(self.scene_id, "shot.scene_id")
+        check_enum(self.state, ShotState, "shot.state")
         _required_positive_int(self.ordinal, "shot.ordinal")
         check_text(self.title, "shot.title")
         check_text(self.notes, "shot.notes", allow_empty=True)
@@ -501,6 +505,8 @@ class Take:
     def __post_init__(self) -> None:
         check_id(self.take_id, "take.take_id")
         check_id(self.shot_id, "take.shot_id")
+        check_enum(self.state, TakeState, "take.state")
+        check_enum(self.origin, TakeOrigin, "take.origin")
         _required_positive_int(self.number, "take.number")
         check_optional_id(self.source_take_id, "take.source_take_id")
         check_text(self.reason, "take.reason", allow_empty=True)
