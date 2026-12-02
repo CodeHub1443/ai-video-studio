@@ -35,6 +35,7 @@ from studio.domain.errors import fail
 from studio.domain.ids import (
     AttemptId,
     BreakerEventId,
+    check_enum,
     check_id,
     check_registry_id,
     check_text,
@@ -85,6 +86,7 @@ class BreakerEvent:
 
     def __post_init__(self) -> None:
         check_id(self.event_id, "breaker.event_id")
+        check_enum(self.kind, BreakerEventKind, "breaker.kind")
         if (
             isinstance(self.sequence, bool)
             or not isinstance(self.sequence, int)
@@ -231,12 +233,20 @@ class AttemptInterruption:
     finished_at: datetime
     interrupted_boot_id: str
 
+    def __post_init__(self) -> None:
+        check_enum(self.source, AttemptState, "interruption.source")
+        check_enum(self.cause, AttemptEndCause, "interruption.cause")
+
 
 @dataclass(frozen=True, kw_only=True)
 class JobTransition:
     job_id: str
     source: JobState
     target: JobState
+
+    def __post_init__(self) -> None:
+        check_enum(self.source, JobState, "job_transition.source")
+        check_enum(self.target, JobState, "job_transition.target")
 
 
 type StartupTransition = AttemptInterruption | JobTransition

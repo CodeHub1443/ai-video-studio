@@ -26,6 +26,7 @@ from typing import Any
 from studio.domain.canonical import canonical_json
 from studio.domain.errors import fail
 from studio.domain.fingerprint import EngineComponent, ModelComponent
+from studio.domain.ids import check_optional_enum
 from studio.domain.production import CreativeSpec, ExecutionSpec, reserved_execution_only_keys
 from studio.domain.recovery import RecoveryPolicySnapshot
 from studio.domain.states import AssetState, ShotState
@@ -159,6 +160,7 @@ class IdentityView:
     upstream_active: bool = True
 
     def __post_init__(self) -> None:
+        check_optional_enum(self.version_state, AssetState, "view.version_state")
         object.__setattr__(self, "models", tuple(self.models))
 
 

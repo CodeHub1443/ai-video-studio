@@ -247,6 +247,27 @@ def test_provenance_identity_matches_the_job() -> None:
     assert _produced(listed, identity=None) == []  # not recorded
 
 
+@pytest.mark.parametrize(
+    ("state", "listing", "job_state"),
+    [
+        (AttemptState.SUCCEEDED, "output_version_ids", JobState.SUCCEEDED),
+        (AttemptState.INTERRUPTED, "artifact_version_ids", JobState.RETRY_PENDING),
+    ],
+    ids=["output", "artifact"],
+)
+def test_no_attempt_lists_an_imported_version(
+    state: AttemptState, listing: str, job_state: JobState
+) -> None:
+    kw: dict[str, Any] = {listing: ("ver_1",)}
+    found = codes(
+        jobs=(job(job_state),),
+        attempts=(attempt(state, **kw),),
+        assets=(asset(),),
+        asset_versions=(version(),),
+    )
+    assert found == ["provenance.imported_listed"]
+
+
 # ---------------------------------------------------------------- MIN-1: media metadata
 
 

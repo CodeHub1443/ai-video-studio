@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from studio.domain.canonical import (
@@ -226,3 +226,11 @@ def test_integral_float_and_equal_integer_share_one_text_and_out_of_range_ints_a
 @given(st.floats(allow_nan=False, allow_infinity=False))
 def test_float_value_text_is_stable_under_freezing(x: float) -> None:
     assert canonical_json({"x": x}) == '{"x":' + format_number(x) + "}"
+
+
+def test_the_domain_hypothesis_profile_suppresses_only_too_slow() -> None:
+    """T-24: every other health check stays on, and runs stay derandomized."""
+    profile = settings.get_profile("domain")
+    assert list(profile.suppress_health_check) == [HealthCheck.too_slow]
+    assert profile.derandomize is True
+    assert profile.database is None

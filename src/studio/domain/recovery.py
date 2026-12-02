@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 from studio.domain.canonical import SAFE_INT_MAX
 from studio.domain.errors import fail
 from studio.domain.fingerprint import Fingerprint, FingerprintKind, compute_fingerprint
-from studio.domain.ids import check_registry_id, check_text
+from studio.domain.ids import check_enum, check_optional_enum, check_registry_id, check_text
 from studio.domain.states import AttemptState, JobState
 
 if TYPE_CHECKING:
@@ -140,6 +140,12 @@ class RecoveryRule:
     requires_approval: bool
     error_triggered: bool  # can follow from an attempt failure (otherwise a human initiates it)
     budget: BudgetKind | None  # which separate limit an automatic follow-up draws on, if any
+
+    def __post_init__(self) -> None:
+        check_enum(self.kind, RecoveryKind, "recovery_rule.kind")
+        check_enum(self.identity, SpecRelation, "recovery_rule.identity")
+        check_enum(self.seed, SpecRelation, "recovery_rule.seed")
+        check_optional_enum(self.budget, BudgetKind, "recovery_rule.budget")
 
 
 RECOVERY_RULES: Mapping[RecoveryKind, RecoveryRule] = MappingProxyType(
@@ -359,6 +365,8 @@ class JobFailure:
     refusal: AdmissionRefusal | None = None
 
     def __post_init__(self) -> None:
+        check_enum(self.error_class, ErrorClass, "failure.error_class")
+        check_optional_enum(self.refusal, AdmissionRefusal, "failure.refusal")
         check_text(self.detail, "failure.detail")
         if self.refusal is not None and self.error_class is not ErrorClass.RESOURCE:
             fail("failure.refusal", "failure.refusal", "an admission refusal is a RESOURCE failure")

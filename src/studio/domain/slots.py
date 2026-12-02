@@ -32,6 +32,7 @@ from studio.domain.ids import (
     SlotId,
     TakeId,
     VersionId,
+    check_enum,
     check_id,
     check_optional_id,
     check_sha256,
@@ -46,7 +47,7 @@ from studio.domain.states import (
     TakeState,
 )
 from studio.domain.vocab import MediaType
-from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind, check_enum
+from studio.domain.workflow import ApprovalPurpose, ApprovalSubjectKind
 
 if TYPE_CHECKING:
     from studio.domain.validation import DomainSnapshot
@@ -465,6 +466,12 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     job_takes: dict[str | None, TakeId] = {
         j.job_id: j.take_id for j in s.jobs if j.take_id is not None
     }
+    listed_by: dict[str, set[TakeId]] = defaultdict(set)
+    for attempt in s.attempts:
+        take_id = job_takes.get(attempt.job_id)
+        if take_id is not None:
+            for listed in (*attempt.output_version_ids, *attempt.artifact_version_ids):
+                listed_by[listed].add(take_id)
     take_outputs = {v for t in s.takes for v in t.output_version_ids}
     selected = approved_selections(s)
     reviewed = _approved(s, ApprovalSubjectKind.TAKE, ApprovalPurpose.CONTENT_REVIEW)
@@ -505,24 +512,32 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
             )
         if slot.direction is not SlotDirection.OUTPUT:
             continue
-        # Derived from the version's provenance, so an output or stage artifact that the take does not list
-        # cannot skip the take's review. Imported versions and take-less jobs have no producing take.
-        producer = None if version is None else job_takes.get(version.provenance.job_id)
-        if producer is not None and bound.take_id != producer:
+        # R-18: the producing takes are the take of the version's provenance job and every take whose job has an
+        # attempt listing the version, so an output or stage artifact that no take lists cannot skip the take's
+        # review. Provenance is immutable, so its take obliges history too; a listing can appear later, so it
+        # obliges ACTIVE bindings only (PD-8). Either way, any producing take is a valid name.
+        made_by = None if version is None else job_takes.get(version.provenance.job_id)
+        listing = listed_by.get(bound.version_id, set())
+        producing = listing if made_by is None else listing | {made_by}
+        required = made_by is not None or (active and bool(listing))
+        if required and bound.take_id not in producing:
             _issue(
                 issues,
                 "slot.take_provenance",
                 where,
-                f"a version produced for take {producer} and bound to an output slot names that take",
+                "an output binding of a produced version names a producing take: "
+                + ", ".join(sorted(producing)),
+            )
+        elif bound.take_id is None and bound.version_id in take_outputs:
+            # A take may list a version that no job of a take produced or listed (a rejected take's outputs
+            # are not tied to its job).
+            _issue(
+                issues,
+                "slot.take_provenance",
+                where,
+                "a take output bound to an output slot names its take",
             )
         if bound.take_id is None:
-            if producer is None and bound.version_id in take_outputs:
-                _issue(
-                    issues,
-                    "slot.take_provenance",
-                    where,
-                    "a take output bound to an output slot names its take",
-                )
             continue
         if take is None:
             continue
@@ -539,7 +554,12 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
 
 def _check_histories(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
     """Numbering, supersession and positions of each slot's bindings. Cardinality and positions are judged for
-    ACTIVE bindings only: a slot may be redefined later, and history is not re-judged (PD-8)."""
+    ACTIVE bindings only: a slot may be redefined later, and history is not re-judged (PD-8).
+
+    Two consequences. After ORDERED_MANY -> ONE a live binding must supersede the previous sequence, so a live
+    item that is not the last one cannot be superseded: withdraw it first, then bind afresh. And since closed
+    bindings may reach further back, crossed supersession in the closed history of a ONE slot that was never
+    redefined is not flagged."""
     slots = {x.slot_id: x for x in s.slots}
     by_id = {x.slot_binding_id: x for x in s.slot_bindings}
     histories: dict[str, list[SlotBinding]] = defaultdict(list)

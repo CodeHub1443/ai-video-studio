@@ -33,7 +33,9 @@ from studio.domain.ids import (
     ProjectId,
     TakeId,
     VersionId,
+    check_enum,
     check_id,
+    check_optional_enum,
     check_optional_id,
     check_sha256,
     check_text,
@@ -67,12 +69,6 @@ def _set(obj: object, name: str, value: Any) -> None:
 def _check_aware(value: datetime | None, path: str) -> None:
     if value is not None and (value.tzinfo is None or value.utcoffset() is None):
         fail("time.naive", path, "timestamps must be timezone-aware")
-
-
-def check_enum(value: object, kind: type[StrEnum], path: str) -> None:
-    """A raw string equals its enum member but is not it, so it would slip past the ``is`` checks of the rules."""
-    if not isinstance(value, kind):
-        fail(path, path, f"expected a {kind.__name__}")
 
 
 # ---------------------------------------------------------------- task specification
@@ -163,6 +159,7 @@ class Job:
         check_id(self.job_id, "job.job_id")
         check_id(self.project_id, "job.project_id")
         check_optional_id(self.take_id, "job.take_id")
+        check_enum(self.state, JobState, "job.state")
         for name, kind in (
             ("identity_hash", FingerprintKind.CREATIVE_IDENTITY),
             ("task_fingerprint", FingerprintKind.TASK_FINGERPRINT),
@@ -249,6 +246,11 @@ class Attempt:
     def __post_init__(self) -> None:
         check_id(self.attempt_id, "attempt.attempt_id")
         check_id(self.job_id, "attempt.job_id")
+        check_enum(self.state, AttemptState, "attempt.state")
+        check_enum(self.origin, AttemptOrigin, "attempt.origin")
+        check_enum(self.initiated_by, AttemptInitiator, "attempt.initiated_by")
+        check_optional_enum(self.error_class, ErrorClass, "attempt.error_class")
+        check_optional_enum(self.cause, AttemptEndCause, "attempt.cause")
         if isinstance(self.number, bool) or not isinstance(self.number, int) or self.number < 1:
             fail("attempt.number", "attempt.number", "must be an integer >= 1")
         check_optional_id(self.previous_attempt_id, "attempt.previous_attempt_id")
@@ -613,6 +615,7 @@ class Gate:
     def __post_init__(self) -> None:
         check_id(self.gate_id, "gate.gate_id")
         check_id(self.project_id, "gate.project_id")
+        check_enum(self.state, GateState, "gate.state")
         check_text(self.title, "gate.title")
         check_optional_id(self.approval_id, "gate.approval_id")
         if self.state in (GateState.PASSED, GateState.REJECTED) and self.approval_id is None:
@@ -642,6 +645,7 @@ class NodeRef:
     node_id: str
 
     def __post_init__(self) -> None:
+        check_enum(self.kind, NodeKind, "node.kind")
         check_id(self.node_id, "node.node_id")
 
     @property
@@ -658,6 +662,7 @@ class Dependency:
     input_role: str | None = None  # DATA only
 
     def __post_init__(self) -> None:
+        check_enum(self.kind, DependencyKind, "dependency.kind")
         if self.upstream == self.downstream:
             fail("dependency.self", "dependency", "a node cannot depend on itself")
         if self.kind is DependencyKind.DATA:
