@@ -835,6 +835,34 @@ def test_a_listed_output_of_a_take_without_a_job_names_its_take() -> None:
     assert found == ["slot.take_provenance"]
 
 
+def _fallback_only(*, listed: bool) -> dict[str, tuple[Any, ...]]:
+    """ver_1 comes from job_1, which has no take; the rejected take_1 (no job) lists it only if ``listed``."""
+    parts = produced(TakeState.REJECTED)
+    parts["jobs"] = (replace(parts["jobs"][0], take_id=None),)
+    if not listed:
+        parts["takes"] = (replace(parts["takes"][0], output_version_ids=()),)
+    return parts
+
+
+def test_the_fallback_judges_active_bindings_only() -> None:
+    """R-21 (B-32 F-1 c): the fallback is listing-based, so a later listing never re-judges a closed binding."""
+    approvals = (_rejection(),)
+    live, closed = binding(), binding(state=WITHDRAWN)
+    before = _fallback_only(listed=False)
+    for bound in (live, closed):
+        assert codes(slot_bindings=(bound,), approvals=approvals, **before) == [], bound.state
+    after = _fallback_only(listed=True)
+    assert codes(slot_bindings=(closed,), approvals=approvals, **after) == []
+    found = validate_snapshot(snap(slot_bindings=(live,), approvals=approvals, **after))
+    assert [(i.code, i.message) for i in found] == [
+        ("slot.take_provenance", "a take output bound to an output slot names its take")
+    ]
+    # the same when the take's job lists the version too
+    shared = _from_a_job_without_a_take(take_lists=True)
+    assert codes(slot_bindings=(closed,), **shared) == []
+    assert codes(slot_bindings=(live,), **shared) == ["slot.take_provenance"]
+
+
 def test_a_shot_output_take_belongs_to_that_shot() -> None:
     parts = produced(shot_id="shot_2")
     shots = (shot(), shot("shot_2", 2))
