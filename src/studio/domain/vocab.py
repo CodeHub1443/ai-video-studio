@@ -1,9 +1,9 @@
 """Shared vocabulary of the domain.
 
-``Operation``, ``MediaType`` and ``CommercialUse`` deliberately mirror the registry's enums
-(``studio.registry.schema``) *by value* without importing them: the registry package pulls in the
-pydantic-based configuration, and the domain must stay independent of it. Keeping the two in step is
-a later test obligation (the value sets must match); nothing can check it while execution is not authorized.
+``Operation``, ``MediaType`` and ``CommercialUse`` are defined once, here (ADR-0010 P-6). The registry
+(``studio.registry.schema``) imports these enums; it does not mirror them, so there is no second value set
+to keep in step. The dependency runs one way only: the domain never imports the registry, which pulls in
+the pydantic-based configuration.
 """
 
 from __future__ import annotations

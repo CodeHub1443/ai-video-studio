@@ -66,7 +66,9 @@ These P-n belong to the ADR-0008 series, not to ADR-0010.
   rule (U-17).
 - P-8 `Quantity` bases (`unknown`, `observed`, `file_size`, `measured`) and the rule that a value needs a
   source. Recommendation: accept.
-- P-9 Registry loader: 1 MB file cap, symlinked files/folders rejected, other files reported as ignored.
+- P-9 Registry loader: 1 MB file cap, symlinked registry section folders and their YAML files rejected (see
+  [registry.md](../registry.md) and [security-model.md](../security-model.md) section 7), other files reported as
+  ignored.
   Recommendation: accept, plus reporting ignored directories and YAML-named non-files.
 - P-10 Read access to the protected LTX folders is denied for every actor until D11 is decided.
   Recommendation: accept until D11.

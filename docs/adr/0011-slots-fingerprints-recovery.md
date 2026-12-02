@@ -4,7 +4,7 @@
 (docs/design/m0.3a-domain-amendments.md, sections A-D, the frozen design record), amended by user decisions
 UD-7 (amended) and UD-12 (I-1..I-8, I-10..I-13; I-9 superseded by UD-7 amended). Implemented by the M0.3a domain and config/registry changes (branches feat/b08-domain-m03a-p1, feat/b09-config-registry-m03a and feat/b15-domain-m03a-p2, all merged into main). This ADR stays PROPOSED regardless of merge state and records no test results. It cites symbols and design sections, not code lines. It amends no accepted ADR by itself; the proposed amendments to accepted ADRs are in
 [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md). Labels: UD-n are user decisions, I-n are the
-user's resolutions of the design's open questions (UD-12), R-n are planner rulings (R-1..R-6 and R-8..R-20; R-7 is a tooling rule in CLAUDE.md, not a domain ruling). ADR-0008 (D-n, P-n, U-n)
+user's resolutions of the design's open questions (UD-12), R-n are planner rulings (R-1..R-6 and R-8..R-21; R-7 is a tooling rule in CLAUDE.md, not a domain ruling). ADR-0008 (D-n, P-n, U-n)
 and ADR-0010 (P-n, U-n) are separate series and are always named.
 
 ## Context
@@ -34,8 +34,19 @@ route from an admission refusal to adaptation, and approvals that went stale on 
 - Cardinality is ONE or ORDERED_MANY (I-5). Unordered collections are not introduced.
 - A `SlotBinding` is append-only history. It binds one AssetVersion (generated, derived or imported) pinned by
   SHA-256 to a slot, with take provenance, optional upstream binding (continuity) and supersession.
-  A binding is never edited: rebinding supersedes, unbinding withdraws. The take is optional in general, but in an
-  OUTPUT slot a version whose provenance job has a take must be bound with that take (`slot.take_provenance`).
+  A binding is never edited: rebinding supersedes, unbinding withdraws. The take is optional in general. A binding
+  that names a take names one that lists the version among its outputs, and while the binding is ACTIVE that take is
+  PRODUCED or APPROVED. In an OUTPUT slot (R-18, R-21; all `slot.take_provenance`):
+  - the *producing takes* of a version are the take of its provenance job and every take whose job has an attempt
+    listing the version (as an output or a stage artifact);
+  - the provenance take obliges every binding, active or closed, because provenance never changes; a listing take
+    obliges ACTIVE bindings only, because a listing can appear later and history is not re-judged. An obliged binding
+    names a producing take;
+  - any producing take is an accepted name, for active and closed bindings. A REJECTED provenance take therefore does
+    not block another, APPROVED take that lists the version as its own output: naming that take is valid;
+  - fallback (R-21): an unnamed ACTIVE binding of a version that some take lists among its outputs, although no job of
+    a take produced or listed it, is reported too; closed bindings are not;
+  - a shot's output take belongs to that shot. An IMPORTED version is listed by no attempt (`provenance.imported_listed`).
 - Who binds (I-5): workflows may create continuity bindings (under R-16); humans make all other bindings. SELECTION approval
   (new `ApprovalPurpose.SELECTION` on the new `ApprovalSubjectKind.SLOT_BINDING`) is always human.
 - `Shot.selected_take_id` is removed. What a shot has selected is the set of active bindings of its required OUTPUT
@@ -156,7 +167,7 @@ ENGINE requires a started attempt.
 - R-5 A limit of None means that recovery kind is never automatic. A limit of 0 means no budget-consuming
   follow-ups, while non-budget follow-ups (after STUDIO_PROCESS or HOST_RESTART) remain allowed.
 
-**Further planner rulings (R-6 and R-13 to R-20; PROPOSED with this ADR, not user decisions).** Unlike the list above
+**Further planner rulings (R-6 and R-13 to R-21; PROPOSED with this ADR, not user decisions).** Unlike the list above
 they are not limited to UD-7; they are kept here so that every ruling is in one place.
 - R-6 The registry's reserved-field set and execution-only allowlist are the domain's objects (imported), not copies.
 - R-13 Domain contracts were frozen during M0.3a round 2: `RESERVED_CREATIVE_KEYS`, the execution-only allowlist, the
@@ -170,16 +181,22 @@ they are not limited to UD-7; they are kept here so that every ruling is in one 
 - R-16 A WORKFLOW binding needs an upstream binding in a different slot and a `SlotLink` from the upstream slot to the
   bound slot. The same-slot rule judges history; the link rule judges only ACTIVE bindings.
 - R-17 GATE_DECISION approvals are human-only for now; pre-authorized QC policies are future work.
-- R-18 (ruled; implementation pending) "Produced by a take" covers the provenance job's take (this part judges all
-  bindings) and any take whose attempts list the version (this part judges ACTIVE bindings only). An IMPORTED version
-  must not be listed by any attempt.
-- R-19 (ruled; implementation pending) `recovery.py` and `breaker.py` may receive enum type checks in their constructors
-  only; no other change to frozen contracts.
+- R-18 (implemented by B-30, merged) "Produced by a take" means the take of the version's provenance job, or any take
+  whose job has an attempt listing the version (as an output or a stage artifact). Obligation in an OUTPUT slot: the
+  provenance part applies to all bindings; the listing part applies to ACTIVE bindings only. Any producing take is an
+  accepted name for active and closed bindings. When the provenance take is REJECTED and another, APPROVED take lists
+  the version as its own output, naming that take is valid. An IMPORTED version must not be listed by any attempt.
+- R-19 (implemented by B-30, merged) `recovery.py` and `breaker.py` received enum type checks only, in the constructors
+  of `RecoveryRule` and `JobFailure` (`recovery.py`) and `BreakerEvent`, `AttemptInterruption` and `JobTransition`
+  (`breaker.py`); no other change to frozen contracts.
 - R-20 UD-3 ("stale only on creative-identity change") governs parameter changes: execution, model, template, engine and
   recovery changes never stale take, version or selection approvals. Asset and slot lifecycle events (rows 16-20: upstream
   rebinding, version retired or corrupt, incompatible slot definition, slot retired) are not parameter changes and stale
   per the matrix accepted under I-1. A required OUTPUT slot always needs an approved SELECTION for shot approval, even with
   `requires_selection_approval=False`; that flag governs readiness only (design A.5).
+- R-21 (implemented by B-31) The fallback take rule (an unnamed binding in an OUTPUT slot of a version that a take lists
+  among its outputs is reported, `slot.take_provenance`) is listing-based, so it judges ACTIVE bindings only: a later
+  listing never re-judges closed history.
 
 **Resume.** A RESUME attempt is valid only if the artifact was listed by an earlier attempt of the same job,
 its SHA-256 matches the pinned hash, its stage key matches the job's task fingerprint and stage (the fingerprint
@@ -221,5 +238,5 @@ domain imports) are tripwires, not proofs (R-12, planner ruling, PROPOSED).
 ## Open items
 - The DELIVERABLE slot owner and a frame-extraction operation (I-11, timeline milestone).
 - Calibration of K, T and any per-binding limit (I-8).
-- Whether the planner rulings R-1 to R-6 and R-8 to R-20 are confirmed as user decisions.
+- Whether the planner rulings R-1 to R-6 and R-8 to R-21 are confirmed as user decisions.
 - The converter from registry policy to the domain snapshot belongs to the scheduler milestone.
