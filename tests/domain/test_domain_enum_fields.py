@@ -10,9 +10,19 @@ import importlib
 import pkgutil
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from types import NoneType, UnionType
-from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import (
+    Any,
+    Literal,
+    NewType,
+    TypeAliasType,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 import pytest
 
@@ -28,8 +38,10 @@ from studio.domain.assets import (
     RightsInfo,
 )
 from studio.domain.breaker import AttemptInterruption, BreakerEvent, BreakerEventKind, JobTransition
+from studio.domain.canonical import ParamMap
 from studio.domain.errors import DomainValidationError
 from studio.domain.fingerprint import Fingerprint, FingerprintKind
+from studio.domain.ids import JobId
 from studio.domain.invalidation import IdentityView
 from studio.domain.production import CreativeSpec, Project, Shot, Take
 from studio.domain.recovery import (
@@ -277,21 +289,49 @@ def _mentions_enum(hint: Any) -> bool:
     return any(_mentions_enum(a) for a in get_args(hint))
 
 
-def _scan() -> tuple[dict[str, tuple[type[Enum], bool]], set[str]]:
-    direct: dict[str, tuple[type[Enum], bool]] = {}
-    nested: set[str] = set()
+def _field_hints() -> Iterator[tuple[str, Any]]:
+    """``("Class.field", resolved annotation)`` for every field of every domain dataclass."""
     for cls in _dataclasses():
         params = {p.__name__: p for p in getattr(cls, "__type_params__", ())}
         hints = get_type_hints(cls, localns=params)
         for f in dataclasses.fields(cls):
-            name = f"{cls.__name__}.{f.name}"
-            found = _direct_enum(hints[f.name])
-            if found is not None:
-                assert name not in direct, f"two domain classes share the name {cls.__name__}"
-                direct[name] = found
-            elif _mentions_enum(hints[f.name]):
-                nested.add(name)
+            yield f"{cls.__name__}.{f.name}", hints[f.name]
+
+
+def _scan() -> tuple[dict[str, tuple[type[Enum], bool]], set[str]]:
+    direct: dict[str, tuple[type[Enum], bool]] = {}
+    nested: set[str] = set()
+    for name, hint in _field_hints():
+        found = _direct_enum(hint)
+        if found is not None:
+            assert name not in direct, f"two domain classes share the name {name.split('.')[0]}"
+            direct[name] = found
+        elif _mentions_enum(hint):
+            nested.add(name)
     return direct, nested
+
+
+def _hidden(
+    hint: Any, behind: str | None = None, seen: frozenset[object] = frozenset()
+) -> list[str]:
+    """What in ``hint`` the scan above cannot see (B-32 F-3): any ``Literal`` (a closed value set that is no
+    enum), and an enum reached through a PEP 695 type alias or a ``NewType``. ``behind`` names the outermost
+    such wrapper; a recursive alias is followed once."""
+    if get_origin(hint) is Literal:
+        return [f"{behind}: Literal" if behind else "Literal"]
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        return [f"{behind}: {hint.__name__}"] if behind else []
+    alias = hint if isinstance(hint, TypeAliasType) else get_origin(hint)
+    if isinstance(alias, TypeAliasType):
+        if alias in seen:
+            return []
+        inner = _hidden(alias.__value__, behind or alias.__name__, seen | {alias})
+        return inner + [x for a in get_args(hint) for x in _hidden(a, behind, seen)]
+    if isinstance(hint, NewType):
+        return _hidden(hint.__supertype__, behind or hint.__name__, seen)
+    if isinstance(hint, TypeVar):
+        return _hidden(hint.__bound__, behind, seen)
+    return [x for a in get_args(hint) for x in _hidden(a, behind, seen)]
 
 
 ENUM_FIELDS, NESTED_FIELDS = _scan()
@@ -300,6 +340,50 @@ ENUM_FIELDS, NESTED_FIELDS = _scan()
 def test_every_enum_field_of_the_domain_is_listed() -> None:
     assert set(ENUM_FIELDS) == set(CODES)
     assert NESTED_FIELDS == NESTED
+
+
+def test_no_domain_field_hides_an_enum() -> None:
+    """Tripwire (B-32 F-3): a field typed by a ``Literal``, or by an enum behind a type alias or a ``NewType``,
+    would escape the enum scan and so the raw-string checks. Use the enum itself (or ``Enum | None``)."""
+    hidden = {name: found for name, hint in _field_hints() if (found := _hidden(hint))}
+    assert hidden == {}
+
+
+class _Tone(StrEnum):
+    LIGHT = "light"
+
+
+type _ToneAlias = _Tone
+type _MaybeTone = _Tone | None
+_ToneId = NewType("_ToneId", _Tone)
+
+HIDDEN_FORMS = {
+    "literal": Literal["light"],
+    "optional_literal": Literal["light"] | None,
+    "alias": _ToneAlias,
+    "optional_alias": _MaybeTone,
+    "alias_in_tuple": tuple[_ToneAlias, ...],
+    "newtype": _ToneId,
+    "optional_newtype": _ToneId | None,
+}
+VISIBLE_FORMS = {
+    "enum": _Tone,
+    "optional_enum": _Tone | None,
+    "enum_tuple": tuple[_Tone, ...],
+    "id_newtype": JobId,
+    "recursive_alias": ParamMap,
+}
+
+
+@pytest.mark.parametrize("hint", list(HIDDEN_FORMS.values()), ids=list(HIDDEN_FORMS))
+def test_the_tripwire_sees_each_hidden_form(hint: Any) -> None:
+    assert _hidden(hint)
+    assert _direct_enum(hint) is None
+
+
+@pytest.mark.parametrize("hint", list(VISIBLE_FORMS.values()), ids=list(VISIBLE_FORMS))
+def test_the_tripwire_passes_visible_and_enum_free_forms(hint: Any) -> None:
+    assert _hidden(hint) == []
 
 
 def test_each_field_has_its_own_code() -> None:
