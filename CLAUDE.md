@@ -9,6 +9,7 @@ A local-first, Python-orchestrated AI video production studio. It coordinates Co
 - Planner and reviewer: Claude Desktop. Operator and final approver: the user. Executor: you.
 - You work only from a brief pasted by the operator: one bounded task per session. The brief header (model, environment mode, work mode, effort) records what the operator set.
 - If there is no brief, or no work mode is stated, assume READ-ONLY and ask.
+- At plan approval, state the model you are running on. If it differs from the model in the brief header, STOP before editing anything.
 - A recommendation is not an authorization. A design proposal is not an approved contract.
 
 ## Precedence
@@ -56,6 +57,7 @@ If a brief conflicts with an accepted ADR or this file, stop and report; do not 
 - Parallel editing sessions each use their own worktree at E:\AI_VIDEO_STUDIO\worktrees\<branch-slug> and their own branch. Never run two editing sessions in one directory. Never reuse a worktree that has uncommitted work.
 - Before any Git write: run git status and git worktree list. Stop if there are unexpected changes or you are not where the brief says.
 - Run git from inside the repository or worktree, not with git -C, so the permission rules apply.
+- Never edit, stage or commit .gitignore unless a brief names it. Stage files by explicit path (never git add -A, git add . or git commit -a).
 - Commit messages: Conventional Commits, type(scope): summary, with types feat, fix, docs, refactor, test, chore, build. One logical change per commit. Put the brief ID in the body ("Brief: B-nn"). Commit only when the brief grants A8.
 - Push only when the brief authorizes it; the operator approves each push. Never force-push, delete remote branches, amend or rebase pushed commits, or rewrite history.
 - Never use git reset --hard, git clean, git stash, git restore on uncommitted work, git branch -D, or git checkout -- <file>.
@@ -66,10 +68,11 @@ If a brief conflicts with an accepted ADR or this file, stop and report; do not 
 ## Layout
 - src/studio/config: settings, paths, namespaces, access scopes, real-path guard, hardware profile, checks.
 - src/studio/registry: engine, model and binding schema, loader, static compatibility checks.
-- src/studio/domain: stdlib-only entities, state tables, recovery rules, canonical form, validation.
+- src/studio/domain: stdlib-only entities, state tables, slots, canonical form, fingerprints, approval invalidation, recovery rules, crash-loop breaker, validation.
 - config/: studio.toml, studio.test.toml, hardware/, registry/{engines,models,bindings}.
 - docs/: architecture, configuration, registry, security model, domain model, adr/, design/.
-- Planned, not present yet: tests/, workflows/, and the packages core, persistence, engines, resources, scheduler, assets, qc, audio, post, review, plan, cli.
+- tests/: pytest suites for config, domain and registry; fingerprint golden vectors in tests/domain/golden/.
+- Planned, not present yet: workflows/, and the packages core, persistence, engines, resources, scheduler, assets, qc, audio, post, review, plan, cli.
 
 ## Commands (only when the brief authorizes them)
 - Shared dev environment for every worktree: E:\AI_VIDEO_STUDIO\envs\studio-dev (Python 3.12, torch-free, the project is not installed). Exact versions: requirements/dev.lock.txt. Never install into it unless the brief grants A2.
@@ -86,6 +89,7 @@ Stop and report the issue, evidence, impact, decision needed and safest next ste
 - the baseline or source of truth is unclear, or it changes during the task;
 - requirements conflict, or you need an action outside your work mode or authorization;
 - another session owns the files;
+- the task would change a file that the brief names as frozen (any such change is a stop condition);
 - an operation could delete or overwrite user work;
 - the same problem has failed twice with the same approach.
 
