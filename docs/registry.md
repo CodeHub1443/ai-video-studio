@@ -93,8 +93,9 @@ This is not the runtime decision, which uses live NVML/RAM readings (ADR-0007). 
 `gpu_slots` and `allow_media_during_inference` are not modelled (U-7).
 
 ## Validation
-On load: YAML parse (safe loader, duplicate keys rejected, size limit, symlinked files/folders rejected),
-schema (unknown fields rejected), duplicate ids. Then cross-checks:
+On load: YAML parse (safe loader, duplicate keys rejected, size limit, symlinked registry section folders and their
+YAML files rejected, see [security-model.md](security-model.md) section 7), schema (unknown fields
+rejected), duplicate ids. Then cross-checks:
 - an empty registry is an error (no engines, or no bindings);
 - binding -> engine exists and declares the operation; binding -> models exist;
 - tool engines use gpu `none` or `media`; `media` only for tools; a GPU binding may leave `vram_gb` unknown but never declares 0; gpu `none` declares no non-zero `vram_gb`;

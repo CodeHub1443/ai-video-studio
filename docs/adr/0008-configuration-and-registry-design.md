@@ -3,8 +3,8 @@
 **Status: Partially accepted (2026-11-20): D-1..D-8 (UD-9) and A-1..A-6 (I-10) accepted; P-1..P-14 and the open items proposed.**
 Group A below is accepted. Group B (proposals) and group C (open items) are not accepted. Accepted ADRs
 (0001-0007) are not modified by this ADR; proposed changes to them are in
-[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) and are PROPOSED. Nothing here has been executed,
-type-checked, linted or tested.
+[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) and are PROPOSED. Unit tests now run in the
+shared development environment; no engine, GPU or inference has been run.
 
 ## Context
 M0.2 needs typed settings and a model/capability registry consistent with ADR-0001..0007 under A1 (no
@@ -102,7 +102,8 @@ These P-n belong to the ADR-0008 series, not to ADR-0010.
 - U-11 The TOCTOU protocol (security-model.md section 4) is a design, unimplemented and unverified.
 - U-12 ADR-0003's "anything tracked by Git" deny cannot be represented without Git access; directories above
   a scope root (workspace bootstrap) are outside every scope.
-- U-13 Nothing in M0.2 has been executed, type-checked, linted or tested.
+- U-13 (updated) Unit tests now run in the shared development environment (`CLAUDE.md`). No engine, GPU or inference has
+  been run.
 - U-14 (new) Calibration admission: under D-1 (unknown never passes) no binding can ever run to be measured,
   so a calibration path is needed. The user chose the direction of an explicit calibration job class (I-6),
   but the amendment of the accepted D-1 stays PROPOSED in

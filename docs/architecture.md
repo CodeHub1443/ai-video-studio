@@ -71,7 +71,10 @@ regeneration (new take), reproduction. The resolved task and seed are persisted 
 
 A resource adaptation may be pre-authorized by a policy only when the creative identity is unchanged
 (execution-only changes); otherwise a person approves it. The adapted result is always reviewed by a person
-(UD-6). The domain code does not enforce these authority rules yet.
+(UD-6). The domain enforces these authority rules on recorded approvals (`Approval`, `validate_snapshot`): a
+policy-authorized adaptation must meet R-14, and content reviews, slot selections and gate decisions are
+human-only. Which keys a policy permits is the caller's check (`check_adapted_keys`). No scheduler or persistence
+exists yet. See [domain-model.md](domain-model.md).
 
 ### 5.1 Recovery limits and the crash-loop breaker
 The M0.3 shared budget for retries and resumes was rejected (UD-4). Its replacement (UD-7, as amended) is
