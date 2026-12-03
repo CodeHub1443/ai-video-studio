@@ -2,8 +2,8 @@
 
 Scope: what the configuration package (`studio.config`) and the registry loader declare and validate.
 **No component writes, moves or deletes files yet**: the guard only inspects, and no file layer consumes it.
-Tests for it are in `tests/config/`. Items marked *(approved)* implement decisions the user supplied; items
-marked *(proposed)* are choices awaiting approval (ADR-0008 group B and open items, ADR-0009).
+Tests for it are in `tests/config/`. Items marked *(approved)* implement decisions the user supplied,
+including ADR-0008 group B (UD-17) and ADR-0009 (UD-18); ADR-0008's open items stay open.
 
 ## 1. Ownership and actors
 
@@ -21,13 +21,13 @@ Three actors: the **studio**, **ComfyUI** and **LTX**. Four operations: read, wr
 | everything else, including the rest of `outputs\`, `software\` | - | read nothing, write nothing (default deny; `software\` and models explicitly denied for mutation) | - |
 
 *(approved)* The studio never writes, deletes or move-source-deletes in an external engine directory.
-The consequences for ADR-0006's "move" and hardlink read-only-attribute steps are in ADR-0009 (proposed).
+The consequences for ADR-0006's "move" and hardlink read-only-attribute steps are in ADR-0009 (accepted, UD-18).
 
 **Engine reads of models are not modelled by the policy.** The engines run out of process and read their model
 files directly; `AccessPolicy.check` would deny an engine actor any read outside a scope that engine owns, and
 the only engine access meant to be checked against the policy is an output target (section 3). The
-**proposed** amendment (ADR-0009, user decision I-7) covers engine reads of studio handoff inputs and engine
-scratch writes, not engine reads of models.
+amendment in ADR-0009 (user decision I-7; accepted, UD-18, not yet implemented) covers engine reads of studio
+handoff inputs and engine scratch writes, not engine reads of models.
 
 ## 2. Pinned namespaces *(approved)*
 
@@ -49,7 +49,7 @@ checked against what the engines actually write (U-4).
      junction, mapped-drive or 8.3 alias lies above it;
    - no existing component from the scope base down is a reparse point of any kind;
    - an existing target's real path is still inside the same scope;
-   - *(proposed, ADR-0008 P-2 and U-16, I-13)* the multi-link rule below holds;
+   - *(approved, ADR-0008 P-2 and U-16, I-13)* the multi-link rule below holds;
    - the tri-state probes (`lexists`, `is_reparse_point`, `identity`, `link_count`) return an answer wherever
      the guard consults them.
    A failed requirement raises `AccessDenied`.

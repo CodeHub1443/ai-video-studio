@@ -2,8 +2,8 @@
 
 Code: `src/studio/config/`. Data: `config/studio.toml`, `config/studio.<env>.toml`,
 `config/hardware/<profile>.toml`. Security rationale: `docs/security-model.md`. Approval status of each
-design point: `docs/adr/0008-configuration-and-registry-design.md` (partially accepted: D-1..D-8 and
-A-1..A-6 accepted; P-1..P-14 and the open items proposed).
+design point: `docs/adr/0008-configuration-and-registry-design.md` (accepted: D-1..D-8 and A-1..A-6 on
+2026-11-20, P-1..P-14 on 2026-12-02 (UD-17); the open items stay open).
 
 ## Principles
 - **Constructing settings does not touch studio data.** It validates values lexically. It never stats a

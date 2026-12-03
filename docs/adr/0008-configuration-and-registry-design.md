@@ -1,9 +1,10 @@
 # ADR-0008: Configuration and registry design
 
-**Status: Partially accepted (2026-11-20): D-1..D-8 (UD-9) and A-1..A-6 (I-10) accepted; P-1..P-14 and the open items proposed.**
-Group A below is accepted. Group B (proposals) and group C (open items) are not accepted. Accepted ADRs
-(0001-0007) are not modified by this ADR; proposed changes to them are in
-[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) and are PROPOSED. Unit tests now run in the
+**Status: Accepted (2026-11-20: D-1..D-8, A-1..A-6; 2026-12-02: P-1..P-14, UD-17). Open items in section C remain open.**
+Group A (D-1..D-8 by UD-9, A-1..A-6 by I-10) and group B (P-1..P-14 with their recommendations, by UD-17) are
+accepted; group C (open items) is not decided. Accepted ADRs (0001-0007) are not modified by this ADR; the
+changes to them are in [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md), accepted (2026-12-02, UD-18),
+which supersedes the parts it lists. Unit tests now run in the
 shared development environment; no engine, GPU or inference has been run.
 
 ## Context
@@ -46,7 +47,7 @@ From the final-revision brief (eight decisions; accepted, UD-9):
   injection at the admission boundary.
 - D-8 Accepted ADRs are immutable; changes go through a superseding ADR or a clearly marked proposed amendment.
 
-## B. Implementer proposals (PROPOSED; none accepted)
+## B. Implementer proposals (accepted 2026-12-02 with their recommendations, UD-17)
 Each carries the recommendation of the M0.3a design (docs/design/m0.3a-domain-amendments.md, section F.1).
 These P-n belong to the ADR-0008 series, not to ADR-0010.
 - P-1 Segment hardening details beyond drives/streams: reserved device names, 8.3 short-name rejection,
@@ -83,8 +84,8 @@ These P-n belong to the ADR-0008 series, not to ADR-0010.
 ## C. Open items (not decided; nothing here is presented as fact)
 - U-1 `prod` behaviour: needs its own design and approval (disabled until then).
 - U-2 D6 is decided for M0.x by I-4 (copy-always); hardlinks after M0.x remain open. ADR-0006's "move" and
-  hardlink read-only-attribute steps conflict with D-3; the ADR-0006 amendment is PROPOSED in
-  [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md).
+  hardlink read-only-attribute steps conflict with D-3; the ADR-0006 amendment is in
+  [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md), accepted (UD-18).
 - U-3 Source gap: the original review text and the original "six decisions" list were not available to the
   implementer; group A was reconstructed from the briefs.
 - U-4 The pinned ComfyUI/LTX namespaces restate ADR-0002/0003 and are unverified against what the engines
@@ -107,23 +108,22 @@ These P-n belong to the ADR-0008 series, not to ADR-0010.
 - U-13 (updated) Unit tests now run in the shared development environment (`CLAUDE.md`). No engine, GPU or inference has
   been run.
 - U-14 (new) Calibration admission: under D-1 (unknown never passes) no binding can ever run to be measured,
-  so a calibration path is needed. The user chose the direction of an explicit calibration job class (I-6),
-  but the amendment of the accepted D-1 stays PROPOSED in
-  [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) (ADR-0007 item 3) until the user accepts ADR-0009.
-  D-1 is unchanged until then.
+  so a calibration path is needed. The user chose the direction of an explicit calibration job class (I-6);
+  its amendment of D-1 in [ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) (ADR-0007 item 3) is
+  accepted (UD-18) but not yet implemented: no calibration job class exists.
 - U-15 (new) Engine read access: LTX must read studio-provided prompt and start-image files (ADR-0003) and
   use TEMP/HF redirect locations, but the policy denies engine reads outside the engine's own namespace. The
   user chose the direction of a handoff READ scope and an engine scratch scope under the studio cache root,
-  with HF offline (I-7), but the amendment of the accepted D-2/D-3 stays PROPOSED in ADR-0009 (ADR-0003
-  item 4) until the user accepts ADR-0009. D-2 and D-3 are unchanged until then.
+  with HF offline (I-7); its amendment of D-2/D-3 in ADR-0009 (ADR-0003 item 4) is accepted (UD-18) but not
+  yet implemented: no handoff or scratch scope exists in `studio.config.scopes`.
 - U-16 (new) READ of multi-link files. Direction (I-13): refuse in studio-owned and engine scopes, flag in
-  read-only scopes. Proposed, with P-2.
+  read-only scopes. The direction is part of P-2's accepted recommendation (UD-17).
 - U-17 (new) Test isolation must protect the configured real roots, not only the built-in defaults.
-  Proposed, with P-7.
+  The rule is part of P-7's accepted recommendation (UD-17).
 
 ## Consequences
 - Settings, access policy and registry are testable without devices once execution is authorized.
 - Every shipped binding is currently not admissible, by design, until requirements are measured and the
   profile states RAM and commit limits.
 - Test configurations must name a sandbox and place every path and tool inside it.
-- Group B and the open items bind nobody until the user accepts them.
+- Group B binds since its acceptance (UD-17); the open items bind nobody until they are decided.

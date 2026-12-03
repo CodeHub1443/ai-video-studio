@@ -49,7 +49,7 @@ If a brief conflicts with an accepted ADR or this file, stop and report; do not 
 ## Decision references
 - User decisions are cited as UD-n. ADR-0008 (D-n, P-n), ADR-0010 (P-n, U-n) and the older design items D6-D9 are separate series. Never mix them.
 - Accepted ADRs are immutable. Change them only through a superseding ADR or an amendment explicitly marked as awaiting approval.
-- Never turn a proposed decision into an accepted one.
+- Never turn a proposed decision into an accepted one, unless a brief records a user decision (UD-n) that accepts it; the operator approves such edits personally.
 
 ## Git and repository rules
 - This repository holds software\ only. Remote: origin = github.com/CodeHub1443/ai-video-studio (private).

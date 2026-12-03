@@ -1,18 +1,19 @@
 # ADR-0009: Proposed amendments to ADR-0003, ADR-0004, ADR-0006 and ADR-0007
 
-**Status: PROPOSED, awaiting approval.** Nothing here is accepted. Accepted ADRs stay unchanged until this is
-approved; if it is, it is recorded as a superseding ADR for the parts it replaces (decision D-8 of
-[ADR-0008](0008-configuration-and-registry-design.md)). Until then the text of ADR-0003, 0004, 0006 and 0007
-is the accepted position, and the code and docs follow the user's decisions where they differ, so the
-differences are listed here. Letters (a)-(f) refer to the M0.3a design (docs/design/m0.3a-domain-amendments.md,
-section F.2). The user's resolutions of the open questions are cited as I-n (UD-12).
+**Status: Accepted (2026-12-02, UD-18).** This ADR supersedes the parts of ADR-0003, ADR-0004, ADR-0006 and
+ADR-0007 that it lists below (decision D-8 of [ADR-0008](0008-configuration-and-registry-design.md)); those
+accepted ADRs are not edited, so where their text differs from an amendment here, the amendment governs. The
+calibration job class (I-6, ADR-0007 item 3) and the engine handoff and scratch scopes (I-7, ADR-0003 item 4)
+are approved but not yet implemented. Letters (a)-(f) refer to the M0.3a design
+(docs/design/m0.3a-domain-amendments.md, section F.2). The user's resolutions of the open questions are cited as
+I-n (UD-12).
 
 ## Context
 The final M0.2 decisions (ADR-0008 group A, accepted) forbid the studio from writing, deleting or
 move-source-deleting in external engine directories, and require unknown hard-gate requirements to block
 admission. Some accepted text predates them. The M0.3a decisions (UD-1, UD-3, UD-4, UD-7) add the slot
 identity model, creative-identity staleness and per-binding recovery limits; these are recorded in
-[ADR-0011](0011-slots-fingerprints-recovery.md) (PROPOSED).
+[ADR-0011](0011-slots-fingerprints-recovery.md) (accepted, UD-20).
 
 ## Proposed amendments
 
@@ -60,8 +61,8 @@ identity model, creative-identity staleness and per-binding recovery limits; the
    redirect cannot enable downloads. These variables are *managed environment*, not task parameters. **An
    engine-owned scratch scope is a new engine namespace inside a studio root. It therefore also amends the
    accepted ADR-0008 D-2 (pinned namespaces) and D-3 (actor/operation separation), and it changes the rule
-   that engine scopes lie inside the engine tree. This amendment is PROPOSED and takes effect only when the
-   user accepts this ADR.** The no-amendment alternative is to leave TEMP and HF unredirected.
+   that engine scopes lie inside the engine tree. This amendment is accepted with this ADR (UD-18) but not yet
+   implemented.** The no-amendment alternative is to leave TEMP and HF unredirected.
 
 ### To ADR-0007 (GPU admission)
 1. Add: an unknown VRAM, RAM or commit requirement of a binding never passes admission (static check in
@@ -73,8 +74,8 @@ identity model, creative-identity staleness and per-binding recovery limits; the
    authorized calibration job (a brief granting A5/A6/A7), with the GPU idle and leased exclusively, a watchdog
    and conservative stop conditions. Its results are recorded with basis `measured`. Unknown requirements never
    pass *normal* admission. The user chose this direction (I-6). **It also amends the accepted ADR-0008 D-1**
-   ("admission is blocked whenever any hard-gate requirement is unknown"). The amendment is PROPOSED and takes
-   effect only when the user accepts this ADR; D-1 stands until then.
+   ("admission is blocked whenever any hard-gate requirement is unknown"). The amendment is accepted with this
+   ADR (UD-18) but not yet implemented.
 4. **(f) Refusal route.** A permanent admission refusal fails the job with error class `RESOURCE` and a refusal
    reason. `EXCEEDS_CAPACITY` permits resource adaptation (a new take, UD-5) only for a job that has a take
    (I-12). `UNKNOWN_REQUIREMENT` and `PROFILE_INCOMPLETE` permit no adaptation; the route is calibration.
@@ -85,10 +86,9 @@ default; see ADR-0011). architecture.md is not an ADR; its text is corrected dir
 merges, and this note records why.
 
 ## Consequences
-- If approved, ingestion costs extra disk space for video (copy instead of move or hardlink).
-- If approved, ADR-0008 D-1, D-2 and D-3 are amended as stated above; until then they are unchanged.
-- If not approved, the code's actor rules and ADR-0006's text conflict and a later milestone must resolve it
-  before implementing ingestion.
+- Ingestion costs extra disk space for video (copy instead of move or hardlink).
+- ADR-0008 D-1, D-2 and D-3 are amended as stated above; the calibration job class and the handoff and scratch
+  scopes are not yet implemented.
 
 ## User decisions recorded here (not ADR acceptance)
 - D6 (hardlink choice) is decided for M0.x by I-4: copy-always. Hardlinks after M0.x remain open and are

@@ -6,8 +6,8 @@ ingestion or file access. Unit tests are in `tests/domain/`; how to run them is 
 inference has been run.
 
 The decisions behind this page are in [ADR-0010](adr/0010-domain-model-and-state-definitions.md) and
-[ADR-0011](adr/0011-slots-fingerprints-recovery.md). Both are **proposed**; R-n are the planner rulings listed in
-ADR-0011. This page describes the code on `main`.
+[ADR-0011](adr/0011-slots-fingerprints-recovery.md). Both are accepted (2026-12-02, UD-19 and UD-20); R-n are the
+planner rulings listed in ADR-0011, confirmed by the user (UD-16). This page describes the code on `main`.
 
 ## Modules
 | Module | Contents |
@@ -76,7 +76,7 @@ stored, but `same_for_caching` and the resume check never accept it. `Take` alwa
 
 ## State machines
 Defined in `states.py`; terminal states have no successors. `JobState` is exactly the architecture's set; the
-others are proposals (ADR-0010).
+others are defined by ADR-0010 P-1.
 
 | Entity | States | Terminal |
 |---|---|---|

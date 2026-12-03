@@ -1,10 +1,11 @@
 # ADR-0011: Slots, fingerprints, approval invalidation and recovery policy
 
-**Status: PROPOSED, awaiting approval.** Nothing in this ADR is accepted. It records the M0.3a domain design
+**Status: Accepted (2026-12-02, UD-20), including the planner rulings R-1..R-6 and R-8..R-21 (confirmed by the
+user, UD-16).** It records the M0.3a domain design
 (docs/design/m0.3a-domain-amendments.md, sections A-D, the frozen design record), amended by user decisions
-UD-7 (amended) and UD-12 (I-1..I-8, I-10..I-13; I-9 superseded by UD-7 amended). Implemented by the M0.3a domain and config/registry changes (branches feat/b08-domain-m03a-p1, feat/b09-config-registry-m03a and feat/b15-domain-m03a-p2, all merged into main). This ADR stays PROPOSED regardless of merge state and records no test results. It cites symbols and design sections, not code lines. It amends no accepted ADR by itself; the proposed amendments to accepted ADRs are in
-[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md). Labels: UD-n are user decisions, I-n are the
-user's resolutions of the design's open questions (UD-12), R-n are planner rulings (R-1..R-6 and R-8..R-21; R-7 is a tooling rule in CLAUDE.md, not a domain ruling). ADR-0008 (D-n, P-n, U-n)
+UD-7 (amended) and UD-12 (I-1..I-8, I-10..I-13; I-9 superseded by UD-7 amended). Implemented by the M0.3a domain and config/registry changes (branches feat/b08-domain-m03a-p1, feat/b09-config-registry-m03a and feat/b15-domain-m03a-p2, all merged into main; R-18 and R-19 by fix/b30-domain-hardening, merged; R-21 by fix/b31-m03a-closeout). This ADR records no test results. It cites symbols and design sections, not code lines. It amends no accepted ADR by itself; the amendments to accepted ADRs are in
+[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) (accepted, UD-18). Labels: UD-n are user decisions, I-n are the
+user's resolutions of the design's open questions (UD-12), R-n are planner rulings confirmed by the user (UD-16) (R-1..R-6 and R-8..R-21; R-7 is a tooling rule in CLAUDE.md, not a domain ruling). ADR-0008 (D-n, P-n, U-n)
 and ADR-0010 (P-n, U-n) are separate series and are always named.
 
 ## Context
@@ -25,7 +26,7 @@ User decisions that this ADR gives a form:
 The M0.3 domain had one mutable `Shot.selected_take_id`, no fingerprint function, one shared budget of 2, no
 route from an admission refusal to adaptation, and approvals that went stale on any change.
 
-## Decision (all PROPOSED)
+## Decision
 
 ### 1. Slots and slot bindings (UD-1; design section A, alternative A-2)
 - A `Slot` is an owner-scoped production position: owner kind (PROJECT, SCENE, SHOT), role, direction
@@ -81,7 +82,7 @@ route from an admission refusal to adaptation, and approvals that went stale on 
 - Canonical form v2 (`CANONICAL_VERSION = 2`): RFC 8785 (JCS) over a restricted value domain. Integers are limited
   to +-(2^53-1); only the seed is encoded as a decimal string, and every other integer stays within
   +-(2^53-1). Floats follow RFC 8785 number formatting; the range applies to integers (R-12, planner ruling,
-  PROPOSED). ASCII keys only; `fps`
+  confirmed, UD-16). ASCII keys only; `fps`
   is a rational and `duration_s` is normalized to an exact integer millisecond value; first-class collections are
   canonicalized before serialization. References gain an `index` and `(role, index)` is unique.
 - The single M0.3 creative hash is replaced by `identity_hash` plus `task_fingerprint`. Reproduction needs the same
@@ -131,7 +132,7 @@ route from an admission refusal to adaptation, and approvals that went stale on 
   (I-8: per-binding limits unset).
 - A Job stores a required `RecoveryPolicySnapshot` (source, the three limits, digest) at creation. A later
   registry change never alters a running job's budget. The domain never contains a literal default such as 2.
-- R-9 (planner ruling under UD-7, PROPOSED) `max_resume_depth`, when set, must be >= 1; None means a depth of 1.
+- R-9 (planner ruling under UD-7, confirmed, UD-16) `max_resume_depth`, when set, must be >= 1; None means a depth of 1.
 
 **Attempt causes.** An interrupted or failed attempt carries a cause: ENGINE, STUDIO_PROCESS, HOST_RESTART or
 USER_STOP (FAILED implies ENGINE). Initiator is AUTOMATIC or HUMAN; a human re-run has origin MANUAL_RESTART
@@ -147,27 +148,27 @@ and is never budgeted. Counters are always derived from persisted attempt rows, 
 
 ENGINE requires a started attempt.
 
-**Planner rulings under UD-7 (R-1 to R-5 and R-8 to R-12; PROPOSED with this ADR, not user decisions).**
+**Planner rulings under UD-7 (R-1 to R-5 and R-8 to R-12; confirmed by the user, UD-16).**
 - R-1 The breaker counts an interrupt by its interruption time (`finished_at`, set when the interruption is
   marked), not by `started_at`.
 - R-2 After USER_STOP there is never an automatic follow-up; only a human MANUAL_RESTART.
 - R-3 An attempt interrupted before it started is not recovery: re-dispatch consumes no budget, needs no policy
   limit and never counts toward the breaker.
-- R-11 (planner ruling under UD-7, PROPOSED) R-2 takes precedence over R-3. A re-dispatch after a never-started
+- R-11 (planner ruling under UD-7, confirmed, UD-16) R-2 takes precedence over R-3. A re-dispatch after a never-started
   attempt is an AUTOMATIC attempt with origin INFRASTRUCTURE_RETRY. Attempt states that imply the engine ran
   require `started_at`. PENDING forbids started_at; RUNNING, INGESTING, SUCCEEDED and FAILED require it; INTERRUPTED and CANCELED may omit it; a launch failure (PENDING -> FAILED) stamps started_at when it fails.
 - R-4 Breaker K and T have no code defaults. Their values live only in `config/studio.toml` (K = 3 interrupts
   within T = 1800 s, provisional: I-8). If the configuration is absent, the breaker fails closed. K and T fail
   closed independently: an absent K is K = 1, and an absent T means an unbounded window (every counted
   interrupt since the last reset). R-8 makes the wording "only in `config/studio.toml`" precise.
-- R-8 (planner ruling under UD-7, PROPOSED; supersedes R-4's wording and keeps its substance) K and T may be
+- R-8 (planner ruling under UD-7, confirmed, UD-16; supersedes R-4's wording and keeps its substance) K and T may be
   set only in the base `studio.toml` (the file `config_dir()` selects). A value from an environment overlay
   file or a `STUDIO_*` environment variable is a settings error. Constructor keyword arguments remain
   allowed. Values are strict integers. There are no code defaults.
 - R-5 A limit of None means that recovery kind is never automatic. A limit of 0 means no budget-consuming
   follow-ups, while non-budget follow-ups (after STUDIO_PROCESS or HOST_RESTART) remain allowed.
 
-**Further planner rulings (R-6 and R-13 to R-21; PROPOSED with this ADR, not user decisions).** Unlike the list above
+**Further planner rulings (R-6 and R-13 to R-21; confirmed by the user, UD-16).** Unlike the list above
 they are not limited to UD-7; they are kept here so that every ruling is in one place.
 - R-6 The registry's reserved-field set and execution-only allowlist are the domain's objects (imported), not copies.
 - R-13 Domain contracts were frozen during M0.3a round 2: `RESERVED_CREATIVE_KEYS`, the execution-only allowlist, the
@@ -205,25 +206,25 @@ must be complete), it is available, and the chain of consecutive resumes is with
 **Breaker mechanics.** Append-only events (tripped, reset, quarantine lifted) in the global database. The
 domain is clock-free (`now` is passed in). On trip the queue is paused and the registry binding of the attempt
 that reached K is quarantined. Reset and quarantine lift are human actions; nothing resets automatically. R-10 (planner ruling under UD-7,
-PROPOSED): events are ordered by an explicit sequence number (unique and strictly increasing, with `at`
+confirmed, UD-16): events are ordered by an explicit sequence number (unique and strictly increasing, with `at`
 non-decreasing), never by time alone.
 
 **Startup marking.** A pure function selects attempts still in PENDING, RUNNING or INGESTING and marks them
 INTERRUPTED with cause HOST_RESTART (started before the host boot) or STUDIO_PROCESS, recording the boot id.
 INTERRUPTED is terminal, so a second run in the same boot finds nothing: marking is idempotent and applied in
-one transaction. R-12 (planner ruling, PROPOSED): idempotency requires atomic persistence of one boot's
+one transaction. R-12 (planner ruling, confirmed, UD-16): idempotency requires atomic persistence of one boot's
 transitions (persistence milestone).
 
 **Admission refusal route.** A job-level failure record (error class, refusal reason, detail) replaces a
 synthetic attempt. A permanent refusal fails the job with error class RESOURCE. EXCEEDS_CAPACITY on a job with
 a take permits resource adaptation (a new take, UD-5). UNKNOWN_REQUIREMENT and PROFILE_INCOMPLETE permit none;
-the route is calibration (the direction chosen in I-6; its amendment of ADR-0008 D-1 stays PROPOSED in
-[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md)). A job without a take has no adaptation path (I-12):
+the route is calibration (the direction chosen in I-6; its amendment of ADR-0008 D-1 in
+[ADR-0009](0009-proposed-amendments-to-accepted-adrs.md) is accepted, UD-18, but not yet implemented). A job without a take has no adaptation path (I-12):
 a human re-plans it as a new job with `source_job_id`.
 
 **Provisional values.** K, T, every recovery limit and every other threshold in this ADR are provisional until
 calibrated. They live in configuration or registry data, never in the domain. The AST tripwire tests (no default budget,
-domain imports) are tripwires, not proofs (R-12, planner ruling, PROPOSED).
+domain imports) are tripwires, not proofs (R-12, planner ruling, confirmed, UD-16).
 
 ## Consequences
 - The single M0.3 creative hash is replaced and the canonical version becomes 2; no persisted data exists, so no migration.
@@ -232,11 +233,10 @@ domain imports) are tripwires, not proofs (R-12, planner ruling, PROPOSED).
 - The domain gains slots, fingerprint, invalidation and breaker modules; `studio.domain` remains standard-library
   only and uses `hashlib` for digests.
 - Until limits are set, nothing recovers automatically after an engine failure; a human re-runs.
-- If this ADR is not accepted, the M0.3 text of ADR-0010 (including its shared budget of 2) conflicts with UD-4
-  and UD-7 and must be reworked before implementation proceeds.
+- Its acceptance (UD-20), with that of ADR-0010 (UD-19), retires the M0.3 text of ADR-0010, including its shared
+  budget of 2, which conflicted with UD-4 and UD-7.
 
 ## Open items
 - The DELIVERABLE slot owner and a frame-extraction operation (I-11, timeline milestone).
 - Calibration of K, T and any per-binding limit (I-8).
-- Whether the planner rulings R-1 to R-6 and R-8 to R-21 are confirmed as user decisions.
 - The converter from registry policy to the domain snapshot belongs to the scheduler milestone.

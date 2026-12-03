@@ -15,8 +15,8 @@ ComfyUI (images), the independent LTX-2.5 streaming runtime (video + audio), and
 - The Git baseline exists, with a private remote.
 - No engine integration, persistence or scheduler exists yet, and M0.4 has not started. Resource requirements
   are unknown, so no shipped binding is statically compatible. `prod` is disabled.
-- ADR-0001..0007 are accepted. ADR-0008 is partially accepted. ADR-0009, ADR-0010 and ADR-0011 are
-  **proposed, awaiting approval**. See `docs/adr/README.md` and `docs/architecture.md`.
+- ADR-0001..0011 are accepted (ADR-0008..0011 on 2026-12-02, UD-17..UD-20); ADR-0009 supersedes parts of
+  ADR-0003, 0004, 0006 and 0007. Open items stay open. See `docs/adr/README.md` and `docs/architecture.md`.
 
 ## Layout (current)
 ```
