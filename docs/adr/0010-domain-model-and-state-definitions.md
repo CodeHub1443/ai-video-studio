@@ -1,10 +1,10 @@
 # ADR-0010: Domain model and state definitions
 
-**Status: PROPOSED, awaiting approval.** Records what M0.3 implemented, revised by the M0.3a design and the
-user decisions UD-1..UD-7 and UD-12. Nothing here is accepted. Accepted ADRs (0001-0007) are not modified.
-Unit tests now run in the shared development environment; no engine, GPU or inference has been run.
-The detailed M0.3a decisions are in
-[ADR-0011](0011-slots-fingerprints-recovery.md) (PROPOSED). The P-n and U-n below belong to the ADR-0010
+**Status: Accepted (2026-12-02, UD-19).** Records what M0.3 implemented, revised by the M0.3a design and the
+user decisions UD-1..UD-7 and UD-12. Its P-items are accepted; its U-items stay open. Accepted ADRs (0001-0007)
+are not modified. Unit tests now run in the shared development environment; no engine, GPU or inference has been
+run. The detailed M0.3a decisions are in
+[ADR-0011](0011-slots-fingerprints-recovery.md) (accepted, UD-20). The P-n and U-n below belong to the ADR-0010
 series, not to ADR-0008.
 
 ## Context
@@ -23,7 +23,7 @@ and of the pydantic-based configuration, without implementing persistence, sched
   shared budget; UD-7).
 - Slot and SlotBinding exist in the domain and imported assets fill slots (UD-1).
 
-## B. Proposals (PROPOSED; none accepted)
+## B. Proposals (accepted 2026-12-02, UD-19)
 - P-1 *(revised)* State sets and transition tables for project, shot, take, attempt, approval, gate, asset
   version and slot binding, and the job transition edges themselves. Changes: Approval REJECTED is terminal;
   Shot gains APPROVED to READY on a creative-identity change; new SlotBinding table (ACTIVE to SUPERSEDED or
@@ -37,7 +37,7 @@ and of the pydantic-based configuration, without implementing persistence, sched
   USER_STOP): an interrupted attempt carries a cause. Under UD-7 (amended): USER_STOP consumes no budget and
   does NOT count toward the crash-loop breaker; STUDIO_PROCESS and HOST_RESTART count toward the breaker
   without consuming budget; engine-side failures consume budget. Planner rulings under UD-7 (R-1..R-5 and
-  R-8..R-11; PROPOSED with this ADR; see ADR-0011): R-1 the breaker counts an interrupt by its interruption time (`finished_at` set at
+  R-8..R-11; confirmed by the user, UD-16; see ADR-0011): R-1 the breaker counts an interrupt by its interruption time (`finished_at` set at
   marking), not `started_at`; R-2 after USER_STOP there is never an automatic follow-up, only a human
   MANUAL_RESTART; R-3 an attempt interrupted before it started is not recovery: re-dispatch consumes no budget,
   needs no policy limit and never counts toward the breaker; R-4 breaker K and T have no code defaults, values
@@ -64,9 +64,10 @@ and of the pydantic-based configuration, without implementing persistence, sched
   and `seed` (all required); the `Job` carries the task and a required recovery policy snapshot.
 
 ## C. Open items (not decided)
-- U-1 Which pre-authorization policies exist. Direction chosen by the user (I-2); the catalogue's content
-  becomes binding only with acceptance of ADR-0010/0011. A minimal catalogue: one execution-adaptation policy
-  class per binding naming allowed execution keys; CONTENT_REVIEW human-only for all takes for now.
+- U-1 Which pre-authorization policies exist. Direction chosen by the user (I-2). With ADR-0010 and ADR-0011
+  accepted (UD-19, UD-20), this minimal catalogue is binding: one execution-adaptation policy class per binding
+  naming allowed execution keys; CONTENT_REVIEW human-only for all takes for now. Which further policies exist
+  stays open.
 - U-2 **Resolved** by UD-5 and UD-6 (an adapted result is a new take; adaptation may change only declared
   execution-only keys, with width, height and duration declarable through an allowlist and never fps: I-1b).
 - U-3 **Resolved** by UD-7 (separate limits; interrupted attempts consume no budget unless the cause is ENGINE).
@@ -87,4 +88,5 @@ and of the pydantic-based configuration, without implementing persistence, sched
 ## Consequences
 - Later milestones (persistence, scheduler, executors) can import `studio.domain` without pulling in pydantic or engines.
 - Changing any state table or the canonical rules is a deliberate, versioned act.
-- If this ADR is not accepted, the M0.3 text (including the shared budget of 2) contradicts UD-4 and UD-7.
+- Its acceptance (UD-19) retires the M0.3 text, including the shared budget of 2, which contradicted UD-4 and
+  UD-7.

@@ -57,8 +57,8 @@ admit(E, task)  iff  S1.free_min_over_window  >=  need_vram(E, task) + new_conte
   S3 is retained only as a calibration constant for `new_context_term` and for diagnostics.
 - **All thresholds are provisional** (margin 0.3 GB, jitter 128 MB, window 5 x 1 s, context default 400 MB,
   etc.) until an explicitly authorized calibration milestone (M3.2) measures them.
-- **Unknown requirements are never admissible** (user decision, ADR-0008 D-1; proposed amendment to
-  ADR-0007 in ADR-0009). A binding whose VRAM, RAM or commit need is unknown (`null` in the registry)
+- **Unknown requirements are never admissible** (user decision, ADR-0008 D-1; amendment to ADR-0007 in
+  ADR-0009, accepted, with a calibration job class (I-6) that is not yet implemented). A binding whose VRAM, RAM or commit need is unknown (`null` in the registry)
   cannot pass static compatibility or admission; it is not assumed to be small.
 
 ## 5. Scheduler and retries
@@ -80,7 +80,7 @@ exists yet. See [domain-model.md](domain-model.md).
 The M0.3 shared budget for retries and resumes was rejected (UD-4). Its replacement (UD-7, as amended) is
 implemented as **pure domain rules only** (`studio.domain.recovery`, `breaker`, `validation`): no scheduler or
 persistence exists yet. Details and planner rulings are in
-[ADR-0011](adr/0011-slots-fingerprints-recovery.md) (**proposed**).
+[ADR-0011](adr/0011-slots-fingerprints-recovery.md) (accepted, UD-20).
 - Retries and resumes have **separate limits** from a binding or engine policy, copied onto each job as a
   snapshot. There is no default.
 - What `max_infrastructure_retries` and `max_resumes` mean (`RecoveryPolicySnapshot`; `permits` is true for any
@@ -105,7 +105,7 @@ persistence exists yet. Details and planner rulings are in
 ## 6. Assets
 Per-project, content-addressed, immutable objects (SHA-256). Atomic staged ingest, then a single DB
 transaction. Separate concepts: Object, Asset, AssetVersion, Slot, SlotBinding, LineageEdge, Approval.
-See ADR-0006 for move/copy/hardlink rules (designed, not implemented; ADR-0009 proposes amending them
+See ADR-0006 for move/copy/hardlink rules (designed, not implemented; ADR-0009, accepted, amends them
 because the studio may not delete or move-source-delete in engine directories). `assets/` holds read-only
 originals: they are only ever copied from. Access is limited by actor and operation
 (docs/security-model.md).

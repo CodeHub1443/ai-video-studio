@@ -6,8 +6,8 @@ ingestion or file access. Unit tests are in `tests/domain/`; how to run them is 
 inference has been run.
 
 The decisions behind this page are in [ADR-0010](adr/0010-domain-model-and-state-definitions.md) and
-[ADR-0011](adr/0011-slots-fingerprints-recovery.md). Both are **proposed**; R-n are the planner rulings listed in
-ADR-0011. This page describes the code on `main`.
+[ADR-0011](adr/0011-slots-fingerprints-recovery.md). Both are accepted (2026-12-02, UD-19 and UD-20); R-n are the
+planner rulings listed in ADR-0011, confirmed by the user (UD-16). This page describes the code on `main`.
 
 ## Modules
 | Module | Contents |
@@ -76,7 +76,7 @@ stored, but `same_for_caching` and the resume check never accept it. `Take` alwa
 
 ## State machines
 Defined in `states.py`; terminal states have no successors. `JobState` is exactly the architecture's set; the
-others are proposals (ADR-0010).
+others are defined by ADR-0010 P-1.
 
 | Entity | States | Terminal |
 |---|---|---|
@@ -121,9 +121,20 @@ means audio is not required and is always satisfied. `True` on an IMAGE, MASK, T
 **A `SlotBinding`** says which `AssetVersion` (generated, derived or imported) occupies a slot, pinned by SHA-256. It is
 append-only history: `sequence` is 1..n per slot, rebinding supersedes, unbinding withdraws. A ONE slot has at most one
 active binding and it is the latest; the active positions of an ORDERED_MANY slot are exactly 1..n.
-- *Take provenance.* A binding that names a take names one that lists the version. In an OUTPUT slot, a version whose
-  provenance job has a take must be bound with that take, and a shot's output take belongs to that shot. R-18 will
-  widen what "produced by a take" means; it is not implemented (known gaps).
+- *Take provenance (R-18, R-21).* A binding that names a take names one that lists the version among its outputs, and
+  while the binding is ACTIVE that take is PRODUCED or APPROVED. In an OUTPUT slot (all `slot.take_provenance`):
+  - the *producing takes* of a version are the take of its provenance job and every take whose job has an attempt
+    listing the version (as an output or a stage artifact);
+  - the provenance take obliges every binding, active or closed: provenance never changes. A listing take obliges
+    ACTIVE bindings only: a listing can appear later, and history is not re-judged. An obliged binding names a
+    producing take. A stage artifact is listed by no take, so it cannot fill an OUTPUT slot while it is obliged;
+  - any producing take is an accepted name, for active and closed bindings. A REJECTED provenance take does not block
+    another, APPROVED take that lists the version as its own output: naming that take is valid, and naming the
+    rejected one is reported while the binding is ACTIVE;
+  - fallback (R-21): an unnamed ACTIVE binding of a version that some take lists among its outputs, although no job of
+    a take produced or listed it, is reported too; closed bindings are not;
+  - a shot's output take belongs to that shot. An IMPORTED version is listed by no attempt
+    (`provenance.imported_listed`).
 - *Continuity.* `upstream_slot_binding_id` records that the version comes from another binding's version. It must be
   that version or descend from it by lineage. A human may assert the relation for an imported version, which has no
   lineage parents; a workflow may not.
@@ -247,7 +258,10 @@ in [architecture.md](architecture.md) section 5.1. `permitted_take_recovery` say
 open: only `EXCEEDS_CAPACITY` on a job with a take permits adaptation.
 
 ## Validation
-Entity constructors enforce field-level rules and raise `DomainValidationError`. `validate_snapshot` returns
+Entity constructors enforce field-level rules and raise `DomainValidationError`. Every enum-typed field of every
+domain dataclass is type-checked at construction: a raw string is rejected even when it equals a member's value, so the
+rules' identity (`is`) checks hold. A test finds these fields by introspection, and a tripwire fails if a field hides an
+enum behind a type alias, a `NewType` or a `Literal`. `validate_snapshot` returns
 every cross-entity finding for one project as `ValidationIssue(code, path, message)`:
 - unique ids; contiguous numbering (scene and shot ordinals, take, version and attempt numbers);
 - references exist; scenes, assets, jobs, gates and slots name this project; shots name an existing scene and takes an
@@ -269,8 +283,6 @@ every cross-entity finding for one project as `ValidationIssue(code, path, messa
 - **A take-less derived job does not inherit its source's review.** A version made from a take's output by a job without
   a take (e.g. a transcode) has no producing take, so binding it to an OUTPUT slot needs a selection but no content
   review.
-- **R-18 is ruled, implementation pending.** Today only the provenance job's take counts as the producer, and an
-  imported version listed by an attempt is not rejected.
 
 ## Deliberately not here
 Id generation, timestamps policy, database models, scheduler readiness, executors, ingestion, resource admission, QC,

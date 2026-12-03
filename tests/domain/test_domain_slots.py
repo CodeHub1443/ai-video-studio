@@ -21,7 +21,7 @@ from studio.domain.assets import (
 )
 from studio.domain.errors import DomainValidationError, InvalidTransition
 from studio.domain.fingerprint import Fingerprint, FingerprintKind
-from studio.domain.ids import AttemptId, JobId
+from studio.domain.ids import ApprovalId, AttemptId, JobId
 from studio.domain.production import CreativeSpec, Project, Rational, Scene, Shot, Take
 from studio.domain.recovery import AttemptInitiator, RecoveryPolicySnapshot
 from studio.domain.slots import (
@@ -825,6 +825,45 @@ def test_any_take_that_produced_a_shared_version_may_be_named() -> None:
     assert codes(slot_bindings=(closed,), **parts) == []
 
 
+def test_a_rejected_provenance_take_does_not_block_another_producing_take() -> None:
+    """R-18 (B-32 F-1 a): the job of take_1 made ver_1 and take_1 was rejected; take_2 was approved with ver_1
+    as its own output."""
+    parts = produced(TakeState.REJECTED)
+    parts["takes"] += (
+        replace(parts["takes"][0], take_id="take_2", number=2, state=TakeState.APPROVED),
+    )
+    parts["jobs"] += (replace(parts["jobs"][0], job_id=JobId("job_2"), take_id="take_2"),)
+    parts["attempts"] += (succeeded("att_2", "job_2", "ver_1"),)
+    reviews = (_rejection(), replace(review("take_2"), approval_id=ApprovalId("apv_review_2")))
+    assert codes(approvals=reviews, **parts) == []
+    second = (binding(take_id="take_2"),)
+    assert codes(slot_bindings=second, approvals=reviews, **parts) == []
+    assert codes(slot_bindings=second, approvals=(*reviews, selection()), **parts) == []
+    # naming the rejected take is a valid name, but the take-review rules still apply to it
+    first = (binding(take_id="take_1"),)
+    found = validate_snapshot(snap(slot_bindings=first, approvals=reviews, **parts))
+    assert [(i.code, i.message) for i in found] == [
+        ("slot.take_provenance", "the take is rejected")
+    ]
+    selected = codes(slot_bindings=first, approvals=(*reviews, selection()), **parts)
+    assert selected == ["slot.take_provenance", "approval.selection_review"]
+
+
+def test_every_take_listing_a_take_less_version_is_a_producer() -> None:
+    """R-18 (B-32 F-1 b): ver_1 comes from job_2, which has no take; the jobs of take_1 and take_2 both list it,
+    so neither listing replaces the other."""
+    parts = _from_a_job_without_a_take(take_lists=True)
+    parts["takes"] += (replace(parts["takes"][0], take_id="take_2", number=2),)
+    parts["jobs"] += (replace(parts["jobs"][0], job_id=JobId("job_3"), take_id="take_2"),)
+    parts["attempts"] += (succeeded("att_3", "job_3", "ver_out", "ver_1"),)
+    assert codes(**parts) == []
+    for take_id in ("take_1", "take_2"):
+        assert codes(slot_bindings=(binding(take_id=take_id),), **parts) == [], take_id
+    found = validate_snapshot(snap(slot_bindings=(binding(),), **parts))
+    message = "an output binding of a produced version names a producing take: take_1, take_2"
+    assert [(i.code, i.message) for i in found] == [("slot.take_provenance", message)]
+
+
 def test_a_listed_output_of_a_take_without_a_job_names_its_take() -> None:
     """The fallback (B-29 F-2): nothing but the take itself ties the version to a take."""
     parts = produced(TakeState.REJECTED)
@@ -833,6 +872,35 @@ def test_a_listed_output_of_a_take_without_a_job_names_its_take() -> None:
     assert codes(approvals=(_rejection(),), **parts) == []
     found = codes(slot_bindings=(binding(),), approvals=(_rejection(),), **parts)
     assert found == ["slot.take_provenance"]
+
+
+def _fallback_only(*, listed: bool) -> dict[str, tuple[Any, ...]]:
+    """ver_1 comes from job_1, which has no take; the rejected take_1 (no job) lists it only if ``listed``."""
+    parts = produced(TakeState.REJECTED)
+    parts["jobs"] = (replace(parts["jobs"][0], take_id=None),)
+    if not listed:
+        parts["takes"] = (replace(parts["takes"][0], output_version_ids=()),)
+    return parts
+
+
+def test_the_fallback_judges_active_bindings_only() -> None:
+    """R-21 (B-32 F-1 c): the fallback is listing-based, so a later listing never re-judges a closed binding.
+    Pinning items (a) and (b) are the rejected-provenance-take and take-less-producer tests."""
+    approvals = (_rejection(),)
+    live, closed = binding(), binding(state=WITHDRAWN)
+    before = _fallback_only(listed=False)
+    for bound in (live, closed):
+        assert codes(slot_bindings=(bound,), approvals=approvals, **before) == [], bound.state
+    after = _fallback_only(listed=True)
+    assert codes(slot_bindings=(closed,), approvals=approvals, **after) == []
+    found = validate_snapshot(snap(slot_bindings=(live,), approvals=approvals, **after))
+    assert [(i.code, i.message) for i in found] == [
+        ("slot.take_provenance", "a take output bound to an output slot names its take")
+    ]
+    # the same when the take's job lists the version too
+    shared = _from_a_job_without_a_take(take_lists=True)
+    assert codes(slot_bindings=(closed,), **shared) == []
+    assert codes(slot_bindings=(live,), **shared) == ["slot.take_provenance"]
 
 
 def test_a_shot_output_take_belongs_to_that_shot() -> None:

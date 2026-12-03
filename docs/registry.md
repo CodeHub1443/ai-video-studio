@@ -102,7 +102,7 @@ rejected), duplicate ids. Then cross-checks:
 - required inputs per operation (I2I `init_image`, INPAINT `init_image`+`mask`, I2V `start_frame`, V2V/UPSCALE/INTERP/TRANSCODE `clip`, ASR `audio`, RENDER_TIMELINE `timeline`);
 - **input/output media compatibility**: each input and output media type must be allowed for the operation
   (for example `t2i` cannot output video, `asr` outputs text, `render_timeline` outputs video); the table is a
-  provisional policy in `loader.py` (proposal P-5, awaiting approval); features must match slots (`mask`, `reference_images`, `native_audio`);
+  provisional policy in `loader.py` (ADR-0008 P-5, accepted as provisional, UD-17); features must match slots (`mask`, `reference_images`, `native_audio`);
 - unique input roles, output roles, `execution_only` keys and `managed_environment` names (`duplicate_key` for
   the last two); constraint ranges;
 - a name in both `execution_only` and `managed_environment` is an error (`managed_environment_conflict`);

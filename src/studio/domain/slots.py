@@ -528,9 +528,10 @@ def _check_bindings(s: DomainSnapshot, issues: list[ValidationIssue]) -> None:
                 "an output binding of a produced version names a producing take: "
                 + ", ".join(sorted(producing)),
             )
-        elif bound.take_id is None and bound.version_id in take_outputs:
+        elif active and bound.take_id is None and bound.version_id in take_outputs:
             # A take may list a version that no job of a take produced or listed (a rejected take's outputs
-            # are not tied to its job).
+            # are not tied to its job). R-21: this fallback is listing-based and a take may list the version
+            # later, so it judges ACTIVE bindings only (PD-8).
             _issue(
                 issues,
                 "slot.take_provenance",
