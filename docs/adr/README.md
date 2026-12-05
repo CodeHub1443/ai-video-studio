@@ -13,6 +13,7 @@
 | [0009](0009-proposed-amendments-to-accepted-adrs.md) | Proposed amendments to ADR-0003, 0004, 0006 and 0007 | Accepted (2026-12-02, UD-18); supersedes parts of 0003, 0004, 0006 and 0007 |
 | [0010](0010-domain-model-and-state-definitions.md) | Domain model and state definitions | Accepted (2026-12-02, UD-19) |
 | [0011](0011-slots-fingerprints-recovery.md) | Slots, fingerprints, approval invalidation and recovery policy | Accepted (2026-12-02, UD-20) |
+| [0012](0012-m04-engine-integration-scopes-and-amendments.md) | M0.4 engine integration: scopes, guard rules and amendments to ADR-0002, 0003 and 0008 | Accepted (2026-12-05, UD-23); supersedes parts of ADR-0002, 0003 and 0008 |
 
 Format: Context, Decision, Consequences. Accepted ADRs are immutable: changes to them are made only by a
 superseding ADR (such as 0009, which supersedes parts of 0003, 0004, 0006 and 0007) or a proposed amendment
