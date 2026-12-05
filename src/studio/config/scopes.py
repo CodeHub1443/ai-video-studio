@@ -20,14 +20,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from studio.config.namespaces import (
     COMFYUI_OUTPUT_SUBDIR,
+    ENGINE_SCRATCH_SUBDIR,
+    HANDOFF_SUBDIR,
+    LTX_GIT_BRANCH_REFS,
+    LTX_GIT_FOLDER,
+    LTX_GIT_HEAD,
+    LTX_GIT_PACKED_REFS,
     LTX_NAME_PREFIX,
     LTX_PREFIXED_FOLDERS,
     LTX_PROTECTED_FOLDERS,
+    LTX_RENDER_SCRIPT,
+    LTX_SOURCE_SUFFIX,
+    LTX_STREAM_FOLDER,
     LTX_STUDIO_CATEGORY,
     LTX_VIDEOS_FOLDER,
 )
@@ -70,11 +79,20 @@ class MatchMode(StrEnum):
     NAME_PREFIX = (
         "name_prefix"  # only entries directly below base whose name starts with ``prefix``
     )
+    EXACT = "exact"  # the base path itself only
+    NAME_SUFFIX = "name_suffix"  # only entries directly below base whose name ends with ``suffix``
 
 
 @dataclass(frozen=True)
 class Scope:
-    """A location and its owner. ``owner`` may mutate it; ``None`` means nobody (read-only)."""
+    """A location and its owner. ``owner`` may mutate it; ``None`` means nobody (read-only).
+
+    * ``engine_reads``: engines (never the studio) that may READ here without owning it (ltx_handoff).
+    * ``studio_ops``: operations the studio may perform in a scope it does NOT own, besides READ
+      (ltx_scratch lifecycle). The check is lexical, so it cannot tell a folder from a file.
+    * ``refuse_multilink_read``: ``authorize`` refuses a multi-link file even for a READ in a scope that
+      nobody owns (operator_inbox, LTX version scopes; ADR-0012 d). Existing scopes keep False.
+    """
 
     name: str
     base: Path
@@ -82,21 +100,52 @@ class Scope:
     owner: Actor | None
     prefix: str = ""
     description: str = ""
+    suffix: str = ""
+    engine_reads: frozenset[Actor] = frozenset()
+    studio_ops: frozenset[FsOp] = frozenset()
+    refuse_multilink_read: bool = False
+
+    def __post_init__(self) -> None:
+        if (self.mode is MatchMode.NAME_PREFIX) != bool(self.prefix):
+            raise ValueError(
+                f"scope {self.name!r}: prefix is required for, and only for, NAME_PREFIX"
+            )
+        if (self.mode is MatchMode.NAME_SUFFIX) != bool(self.suffix):
+            raise ValueError(
+                f"scope {self.name!r}: suffix is required for, and only for, NAME_SUFFIX"
+            )
+        if Actor.STUDIO in self.engine_reads:
+            raise ValueError(f"scope {self.name!r}: engine_reads may name engines only")
+        if self.studio_ops and self.owner is Actor.STUDIO:
+            raise ValueError(
+                f"scope {self.name!r}: studio_ops is for scopes the studio does not own"
+            )
+        if FsOp.READ in self.studio_ops:
+            raise ValueError(f"scope {self.name!r}: READ is implicit in studio_ops")
 
     def contains(self, path: Path | str) -> bool:
         if self.mode is MatchMode.SUBTREE:
             return same_path(path, self.base) or is_within(path, self.base)
+        if self.mode is MatchMode.EXACT:
+            return same_path(path, self.base)
         if not is_within(path, self.base):
             return False
-        return parts_below(path, self.base)[0].startswith(self.prefix.casefold())
+        below = parts_below(path, self.base)
+        if self.mode is MatchMode.NAME_SUFFIX:
+            suffix = self.suffix.casefold()
+            return len(below) == 1 and len(below[0]) > len(suffix) and below[0].endswith(suffix)
+        return below[0].startswith(self.prefix.casefold())
 
     def permits(self, actor: Actor, op: FsOp) -> bool:
         if actor is Actor.STUDIO:
             if self.owner is Actor.STUDIO:
                 return True  # read, write, delete, move-source
-            return op is FsOp.READ  # external, or read-only: the studio may only read/import
-        # An engine process may only write inside the namespace it owns.
-        return self.owner is actor and op in (FsOp.WRITE, FsOp.READ)
+            # external, or read-only: the studio may read/import, plus any declared lifecycle ops
+            return op is FsOp.READ or op in self.studio_ops
+        # An engine process may only write inside the namespace it owns, and read where it is granted.
+        if self.owner is actor and op in (FsOp.WRITE, FsOp.READ):
+            return True
+        return op is FsOp.READ and actor in self.engine_reads
 
     def union_ops(self) -> frozenset[FsOp]:
         """Every operation some actor may perform here (used to detect overlap with deny rules)."""
@@ -136,11 +185,12 @@ class AccessPolicy:
             if rule.applies(path, op):
                 return AccessDecision(False, None, f"denied ({rule.name}): {rule.reason}")
         containing = [s for s in self.scopes if s.contains(path)]
-        for scope in containing:
-            if scope.permits(actor, op):
-                return AccessDecision(True, scope, scope.description or "declared scope")
         if containing:
-            s = containing[0]
+            # Most specific scope wins (ADR-0012 c): the deepest base decides, never the list order.
+            # Equal depth (impossible for a built policy) falls back to the first declared.
+            s = max(containing, key=_depth)
+            if s.permits(actor, op):
+                return AccessDecision(True, s, s.description or "declared scope")
             owner = s.owner.value if s.owner else "nobody (read-only)"
             return AccessDecision(
                 False,
@@ -150,12 +200,18 @@ class AccessPolicy:
         return AccessDecision(False, None, "outside every declared scope (default deny)")
 
 
+def _depth(scope: Scope) -> int:
+    return len(PureWindowsPath(str(scope.base)).parts)
+
+
 def build_access_policy(paths: PathsConfig) -> AccessPolicy:
     """Derive the policy from configuration plus the pinned namespaces. Raises ``ValueError`` if a scope
-    could be used for an operation that a deny rule forbids, or an engine scope leaves its engine tree."""
+    could be used for an operation that a deny rule forbids, an engine scope is misplaced, or two scopes
+    share a base (see ``validate_policy``)."""
     S, C, L = Actor.STUDIO, Actor.COMFYUI, Actor.LTX
     sub, pre = MatchMode.SUBTREE, MatchMode.NAME_PREFIX
     ltx = paths.ltx_repo
+    git = ltx / LTX_GIT_FOLDER
     scopes: list[Scope] = [
         # studio-owned
         Scope("projects", paths.projects_root, sub, S),
@@ -199,12 +255,62 @@ def build_access_policy(paths: PathsConfig) -> AccessPolicy:
             )
             for folder in LTX_PREFIXED_FOLDERS
         ),
+        # I-7 (ADR-0012 a): the studio hands LTX its inputs and LTX scribbles in its own scratch
+        Scope(
+            "ltx_handoff",
+            paths.cache_root / HANDOFF_SUBDIR / L.value,
+            sub,
+            S,
+            engine_reads=frozenset({L}),
+            description="studio-owned handoff, LTX may READ (ADR-0012 a)",
+        ),
+        Scope(
+            "ltx_scratch",
+            paths.cache_root / ENGINE_SCRATCH_SUBDIR / L.value,
+            sub,
+            L,
+            studio_ops=frozenset({FsOp.WRITE, FsOp.DELETE}),
+            description="LTX scratch; the studio READs and runs the lifecycle (ADR-0012 a)",
+        ),
+        # operator inbox and LTX version reads: owned by nobody, multi-link files refused (ADR-0012 b, d, e)
+        Scope(
+            "operator_inbox",
+            paths.inbox_root,
+            sub,
+            None,
+            refuse_multilink_read=True,
+            description="operator inputs, read-only (ADR-0012 b)",
+        ),
+        *(
+            Scope(
+                name,
+                base,
+                mode,
+                None,
+                suffix=suffix,
+                refuse_multilink_read=True,
+                description="LTX version read (ADR-0012 e)",
+            )
+            for name, base, mode, suffix in (
+                ("ltx_git_head", git / LTX_GIT_HEAD, MatchMode.EXACT, ""),
+                ("ltx_git_packed_refs", git / LTX_GIT_PACKED_REFS, MatchMode.EXACT, ""),
+                ("ltx_git_branch_refs", git.joinpath(*LTX_GIT_BRANCH_REFS), sub, ""),
+                ("ltx_render_script", ltx / LTX_RENDER_SCRIPT, MatchMode.EXACT, ""),
+                (
+                    "ltx_stream_sources",
+                    ltx / LTX_STREAM_FOLDER,
+                    MatchMode.NAME_SUFFIX,
+                    LTX_SOURCE_SUFFIX,
+                ),
+            )
+        ),
     ]
     deny = [
         DenyRule("assets", paths.assets_root, "assets are read-only originals", _MUTATING),
         DenyRule("software", paths.software_root, "the source tree is never mutated", _MUTATING),
         DenyRule("models", paths.models_root, "shared models are read-only", _MUTATING),
         DenyRule("ltx_models", paths.ltx_models, "LTX weights are read-only", _MUTATING),
+        DenyRule("inbox", paths.inbox_root, "the operator inbox is read-only", _MUTATING),
         *(
             DenyRule(
                 f"ltx_{name}",
@@ -214,14 +320,41 @@ def build_access_policy(paths: PathsConfig) -> AccessPolicy:
             for name in LTX_PROTECTED_FOLDERS
         ),
     ]
+    validate_policy(paths, tuple(scopes), tuple(deny))
+    return AccessPolicy(scopes=tuple(scopes), deny=tuple(deny))
+
+
+def validate_policy(
+    paths: PathsConfig, scopes: tuple[Scope, ...], deny: tuple[DenyRule, ...]
+) -> None:
+    """Build-time consistency checks. Raises ``ValueError``. Public so that tests can feed a bad scope."""
+    C, L = Actor.COMFYUI, Actor.LTX
     for scope in scopes:
         for rule in deny:
             if overlaps(scope.base, rule.base) and scope.union_ops() & rule.ops:
                 raise ValueError(
                     f"scope {scope.name!r} could perform operations denied by {rule.name!r}"
                 )
-        if scope.owner in (C, L):
-            engine_root = paths.comfyui_root if scope.owner is C else paths.ltx_repo
-            if not is_within(scope.base, engine_root):
-                raise ValueError(f"scope {scope.name!r} must be inside {engine_root}")
-    return AccessPolicy(scopes=tuple(scopes), deny=tuple(deny))
+        if scope.refuse_multilink_read and scope.owner is not None:
+            raise ValueError(f"scope {scope.name!r}: refuse_multilink_read is for unowned scopes")
+        for engine in scope.engine_reads:
+            want = paths.cache_root / HANDOFF_SUBDIR / engine.value
+            if scope.owner is not Actor.STUDIO or not same_path(scope.base, want):
+                raise ValueError(
+                    f"scope {scope.name!r}: an engine read grant must be a studio-owned scope "
+                    f"exactly {want}"
+                )
+        owner = scope.owner
+        if owner is C or owner is L:
+            if overlaps(scope.base, paths.cache_root):
+                want = paths.cache_root / ENGINE_SCRATCH_SUBDIR / owner.value
+                if not same_path(scope.base, want):
+                    raise ValueError(f"engine scratch scope {scope.name!r} must be exactly {want}")
+            else:
+                engine_root = paths.comfyui_root if owner is C else paths.ltx_repo
+                if not is_within(scope.base, engine_root):
+                    raise ValueError(f"scope {scope.name!r} must be inside {engine_root}")
+    for i, a in enumerate(scopes):
+        for b in scopes[i + 1 :]:
+            if same_path(a.base, b.base):
+                raise ValueError(f"scopes {a.name!r} and {b.name!r} share the base {a.base}")

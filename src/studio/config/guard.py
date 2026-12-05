@@ -11,8 +11,9 @@ What it enforces, for the STUDIO actor and any operation:
 3. no existing component from the scope base down is a reparse point of any kind;
 4. an existing target's real path is still inside the same scope;
 5. an existing target with more than one hard link (a second name may lie outside the scope): a mutating
-   operation is refused; a READ is refused in studio-owned and engine scopes and allowed in read-only scopes
-   (models, LTX weights, assets, where users keep deduplicated hard links), recorded as
+   operation is refused; a READ is refused in studio-owned and engine scopes and in read-only scopes that
+   set ``refuse_multilink_read`` (operator inbox, LTX version scopes; ADR-0012 d), and allowed in the other
+   read-only scopes (models, LTX weights, assets, where users keep deduplicated hard links), recorded as
    ``Authorization.multi_link`` (ADR-0008 P-2, user decision I-13);
 6. fail closed: when the probe cannot answer (existence, reparse state, link count or identity unknown)
    the operation is denied.
@@ -294,8 +295,8 @@ def authorize(
         if links is None:
             raise AccessDenied(f"{target}: hard-link count unknown; refusing to {op.value}")
         if links > 1:
-            if op is FsOp.READ and scope.owner is None:
-                multi_link = True  # read-only scope: allowed, and recorded
+            if op is FsOp.READ and scope.owner is None and not scope.refuse_multilink_read:
+                multi_link = True  # unowned scope without the flag: allowed, and recorded
             else:
                 raise AccessDenied(
                     f"{target}: has multiple hard links; refusing to {op.value} in scope "
