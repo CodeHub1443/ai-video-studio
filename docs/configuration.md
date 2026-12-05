@@ -67,11 +67,12 @@ order (see its own section below).
 | Section | Content |
 |---|---|
 | top level | `log_level` (`DEBUG INFO WARNING ERROR CRITICAL`, case-insensitive), `hardware_profile` (validated name), `registry_dir` (absolute), `test_sandbox_root` (test only) |
-| `[paths]` | `workspace_root`; `projects_root assets_root outputs_root cache_root logs_root data_root`; `models_root comfyui_root comfyui_output_dir ltx_repo ltx_python ltx_models` |
+| `[paths]` | `workspace_root`; `projects_root assets_root outputs_root cache_root logs_root data_root inbox_root`; `models_root comfyui_root comfyui_output_dir ltx_repo ltx_python ltx_models` |
 | `[comfyui]` | `host` (loopback unless `allow_remote`), `port`, `client_id_prefix`, `request_timeout_s` |
-| `[ltx]` | `render_script` |
+| `[ltx]` | `render_script` (the version read scope is pinned to `render.py`; a different value makes the LTX version read fail closed, see below) |
 | `[ffmpeg]` | executable names or absolute paths |
 | `[recovery.breaker]` | `k`, `window_s`, `provisional` (next section) |
+| `[persistence]`, `[calibration]`, `[ingest]` | M0.4 settings, see "M0.4 settings" below |
 
 Removed (now pinned): `studio_outputs_subdir`, `comfyui.output_subdir`, `ltx.studio_category`, `ltx.name_prefix`.
 Defaults: roots derive from `workspace_root` (`E:\AI_VIDEO_STUDIO`); `ltx_repo` `E:\Dev\ltx25-igpu-streaming`
@@ -99,6 +100,44 @@ architecture.md section 5).
     (compared case-insensitively). The error names the variables, never their values;
   - a `recovery` table in the overlay `studio.<env>.toml`.
 
+## `paths.inbox_root`: the operator inbox
+Default `<workspace_root>\inbox` (`E:\AI_VIDEO_STUDIO\inbox`). It is a **read-only** location for operator inputs
+(prompt files, the ComfyUI template export). The studio reads it through `authorize(READ)`; it never writes,
+moves or deletes there (deny rule `inbox`), and a multi-link file in it is refused (ADR-0012 b, d). It must not
+overlap a studio root, `software\`, `ltx_python`, ComfyUI, the LTX repository or a model folder, and must not
+contain `workspace_root`. It may lie inside `workspace_root` (the default does). In `env=test` it must lie
+inside the sandbox like every other path, which the derived default does.
+
+**`ltx.render_script`.** The LTX version read scope for `render.py` is pinned in code, so configuration cannot
+widen it. If `ltx.render_script` is set to another name, the version read of that file is outside every scope,
+so the LTX version is unknown and the design's fail-closed rule applies (`take create` refuses, a launch fails,
+a calibration does not start).
+
+## M0.4 settings
+All values are **provisional and not calibrated**. Unknown keys are rejected, every section is frozen.
+
+| key | type | default | bounds | layering |
+|---|---|---|---|---|
+| `persistence.clock_step_tolerance_s` | number | `2.0` | 0 to 10 | **base `studio.toml` and constructor kwargs only (R-41)** |
+| `calibration.authorization_ttl_s` | strict integer (seconds) | `900` | 60 to 3600 | **base `studio.toml` and constructor kwargs only (R-41)** |
+| `calibration.sample_interval_s` | number (seconds) | `0.25` | 0.05 to 2.0 | normal |
+| `ingest.stability_interval_s` | number (seconds) | `2.0` | 0.1 to 60 | normal |
+| `ingest.stability_retry_limit` | integer | `5` | 1 to 20 | normal |
+
+- **Numbers (R-47).** A float setting accepts a TOML integer or float. It rejects a boolean, `nan`, `inf`,
+  and any string; the exception is a plain decimal string (`"0.5"`), accepted only because an environment
+  variable can carry nothing else, for the settings that follow normal layering. `clock_step_tolerance_s` accepts
+  no string at all. The integer settings reject booleans and fractions; `authorization_ttl_s` is strict (no
+  strings), `stability_retry_limit` accepts a plain integer string from the environment.
+- **R-41, base file only.** Like `[recovery.breaker]` under R-8: `STUDIO_PERSISTENCE`,
+  `STUDIO_PERSISTENCE__CLOCK_STEP_TOLERANCE_S`, `STUDIO_CALIBRATION` (its whole-table form could carry the TTL)
+  and `STUDIO_CALIBRATION__AUTHORIZATION_TTL_S` are settings errors (names reported, never values), and so is
+  either key in an overlay `studio.<env>.toml`. Other keys of those tables, and every `ingest` key, follow the
+  normal precedence below.
+- Meaning: the clock tolerance is the backwards wall-clock step the event log absorbs (design 2.4); the TTL is how
+  long a human calibration authorization stays valid (5.3); the sample interval is the NVML period during
+  calibration (5.4); the stability interval and retry limit drive the ingestion stability check (section 8).
+
 ## Validation (construction time)
 - every configured path is absolute on a lettered drive and passes segment hardening;
 - studio roots are strictly inside `workspace_root`, not in `software\`, not nested in each other, and do not
@@ -109,7 +148,9 @@ architecture.md section 5).
 
 ## Access policy and authorization
 `settings.access_policy` is the actor/operation policy; `studio.config.guard.authorize` is the mandatory
-real-path gate. See security-model.md sections 1-4. No file operation is implemented.
+real-path gate. See security-model.md sections 1-4. No file operation is implemented. The policy also holds the
+I-7 scopes (`ltx_handoff`, `ltx_scratch`), the read-only `operator_inbox`, and five LTX version read scopes
+(ADR-0012 a-e); the deepest scope decides.
 
 ## Environment checks (read-only)
 Missing config folder, external directories/files and hardware profile are errors. Absent studio roots are
