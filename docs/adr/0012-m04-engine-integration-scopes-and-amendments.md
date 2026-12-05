@@ -1,13 +1,12 @@
 # ADR-0012: M0.4 engine integration: scopes, guard rules and amendments to ADR-0002, ADR-0003 and ADR-0008
 
-**Status: PROPOSED, awaiting approval.** The accepted ADRs stay unchanged until this ADR is approved. Until then,
-the text of ADR-0002, ADR-0003, ADR-0008 and ADR-0009 is the accepted position. If this ADR is approved, it
-supersedes only the parts it names below (decision D-8 of
-[ADR-0008](0008-configuration-and-registry-design.md)). ADR-0001..0011 are not edited.
+**Status: Accepted (2026-12-05, UD-23).** This ADR supersedes only the parts of ADR-0002, ADR-0003 and ADR-0008
+that it names below (decision D-8 of [ADR-0008](0008-configuration-and-registry-design.md)). Those accepted ADRs
+are not edited, so where their text differs from this ADR, this ADR governs. ADR-0001..0011 are not edited.
 
 The operator chose the directions recorded here as user decisions UD-21 and UD-22
-([m0.4-decisions.md](../design/m0.4-decisions.md)). Those decisions accept the design's recommendations. They do
-not accept this ADR.
+([m0.4-decisions.md](../design/m0.4-decisions.md)), which accept the design's recommendations. UD-23 accepts this
+ADR.
 
 Every section cites the M0.4 design
 ([m0.4-engine-integration.md](../design/m0.4-engine-integration.md), merged at 64a801f) by section number. Labels:
@@ -222,13 +221,10 @@ identical decisions.
   - S2 implements sections a-e, with tests in both scope-list orders and multi-link cases for the inbox, the LTX
     version scopes and the unchanged U-16 scopes;
   - S4 implements section g;
-  - S6 uses section f only after acceptance;
+  - S6 uses section f;
   - S10, S15 and S19 follow section h.
-- **Until this ADR is accepted,** the accepted ADR text governs:
-  - no slice relies on the `/api/jobs/{id}/cancel` endpoint, on a resolved template, on the LTX version reads or
-    on the new scopes, beyond what the accepted ADRs already allow;
-  - an LTX version that cannot be read is unknown, and design section 3.6 then fails closed.
-- **If accepted:**
+- An LTX version that cannot be read is unknown, and design section 3.6 then fails closed.
+- **With this ADR accepted (UD-23):**
   - ADR-0002's endpoint list gains one endpoint, limited to the studio's own prompt ids;
   - ADR-0003's guard clause gains one read-only exception for five named paths;
   - ADR-0008 A-4 loses its deferral for the minimal template;
