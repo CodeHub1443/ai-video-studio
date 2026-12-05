@@ -27,3 +27,29 @@ LTX_NAME_PREFIX: Final = "studio-"
 # Protected LTX folders: no actor may read, write, delete or move from them (ADR-0003; import of the
 # protected perfume files is the undecided D11).
 LTX_PROTECTED_FOLDERS: Final = ("episodes", "prompts")
+
+# --- M0.4 I-7 (ADR-0012 a): engine input and scratch locations below cache_root -------------------------
+# Handoff (studio-owned, the engine may READ): <cache_root>\handoff\<engine>\<job_id>\a<n>\ (prompt.txt).
+HANDOFF_SUBDIR: Final = "handoff"
+
+# Engine scratch (engine-owned): <cache_root>\engine-scratch\<engine>\ with
+#   runs\<job_id>\a<n>\temp\                    per attempt (TEMP, TMP); a calibration run uses <run_id>\c1\
+#   persistent\{hf,torch,xdg,cuda,triton}\      per engine, kept between runs
+ENGINE_SCRATCH_SUBDIR: Final = "engine-scratch"
+ENGINE_SCRATCH_RUNS: Final = "runs"
+ENGINE_SCRATCH_TEMP: Final = "temp"
+ENGINE_SCRATCH_PERSISTENT: Final = "persistent"
+ENGINE_SCRATCH_CACHES: Final = ("hf", "torch", "xdg", "cuda", "triton")
+
+# The operator inbox folder name below workspace_root (the root itself is PathsConfig.inbox_root).
+INBOX_SUBDIR: Final = "inbox"
+
+# LTX version read scopes (ADR-0012 e): the only LTX repository paths the studio may READ. No git process
+# ever runs there. Listing the ``stream`` folder itself is a directory read outside every scope.
+LTX_GIT_FOLDER: Final = ".git"
+LTX_GIT_HEAD: Final = "HEAD"
+LTX_GIT_PACKED_REFS: Final = "packed-refs"
+LTX_GIT_BRANCH_REFS: Final = ("refs", "heads")
+LTX_RENDER_SCRIPT: Final = "render.py"
+LTX_STREAM_FOLDER: Final = "stream"
+LTX_SOURCE_SUFFIX: Final = ".py"
