@@ -345,6 +345,17 @@ def validate_policy(
                     f"exactly {want}"
                 )
         owner = scope.owner
+        if scope.studio_ops:
+            scratch = paths.cache_root / ENGINE_SCRATCH_SUBDIR / owner.value if owner else None
+            if (
+                (owner is not C and owner is not L)
+                or scratch is None
+                or not same_path(scope.base, scratch)
+            ):
+                raise ValueError(
+                    f"scope {scope.name!r}: studio_ops is only for an engine scratch scope "
+                    f"(exactly the cache root, then {ENGINE_SCRATCH_SUBDIR}, then the engine name)"
+                )
         if owner is C or owner is L:
             if overlaps(scope.base, paths.cache_root):
                 want = paths.cache_root / ENGINE_SCRATCH_SUBDIR / owner.value

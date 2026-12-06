@@ -128,12 +128,18 @@ All values are **provisional and not calibrated**. Unknown keys are rejected, ev
   and any string; the exception is a plain decimal string (`"0.5"`), accepted only because an environment
   variable can carry nothing else, for the settings that follow normal layering. `clock_step_tolerance_s` accepts
   no string at all. The integer settings reject booleans and fractions; `authorization_ttl_s` is strict (no
-  strings), `stability_retry_limit` accepts a plain integer string from the environment.
+  strings). `stability_retry_limit` accepts an integer, or a string of digits only (after trimming spaces, so an
+  environment variable can carry it); it refuses booleans, any float (a TOML `5.0` too) and strings such as
+  `"+5"` or `"5.0"`.
 - **R-41, base file only.** Like `[recovery.breaker]` under R-8: `STUDIO_PERSISTENCE`,
   `STUDIO_PERSISTENCE__CLOCK_STEP_TOLERANCE_S`, `STUDIO_CALIBRATION` (its whole-table form could carry the TTL)
   and `STUDIO_CALIBRATION__AUTHORIZATION_TTL_S` are settings errors (names reported, never values), and so is
-  either key in an overlay `studio.<env>.toml`. Other keys of those tables, and every `ingest` key, follow the
-  normal precedence below.
+  either key in an overlay `studio.<env>.toml`. A `[persistence]` table in the overlay is refused outright (its
+  only key is base-only). The files are merged shallowly, so an overlay `[calibration]` table (for
+  `sample_interval_s`) would replace the base table; the loader therefore puts the base file's
+  `authorization_ttl_s` back after the merge (if the base file sets one; otherwise the code default stays).
+  No other key is deep-merged. The other keys of `[calibration]`, and every `ingest` key, follow the normal
+  precedence below.
 - Meaning: the clock tolerance is the backwards wall-clock step the event log absorbs (design 2.4); the TTL is how
   long a human calibration authorization stays valid (5.3); the sample interval is the NVML period during
   calibration (5.4); the stability interval and retry limit drive the ingestion stability check (section 8).

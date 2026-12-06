@@ -202,18 +202,68 @@ def test_r41_the_two_keys_in_the_overlay_file_are_refused(cfg: Path, overlay: st
 def test_r41_other_keys_may_be_set_in_the_overlay_and_the_environment(
     cfg: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    (cfg / "studio.toml").write_text("[calibration]\nauthorization_ttl_s = 120\n", encoding="utf-8")
     (cfg / "studio.dev.toml").write_text(
         "[calibration]\nsample_interval_s = 0.5\n[ingest]\nstability_retry_limit = 9\n",
         encoding="utf-8",
     )
     s = make(env="dev")
     assert (s.calibration.sample_interval_s, s.ingest.stability_retry_limit) == (0.5, 9)
+    assert s.calibration.authorization_ttl_s == 120
     monkeypatch.setenv("STUDIO_CALIBRATION__SAMPLE_INTERVAL_S", "1.5")
     monkeypatch.setenv("STUDIO_INGEST__STABILITY_INTERVAL_S", "3")
     monkeypatch.setenv("STUDIO_INGEST__STABILITY_RETRY_LIMIT", "11")
     s = make(env="dev")
     assert s.calibration.sample_interval_s == 1.5
     assert (s.ingest.stability_interval_s, s.ingest.stability_retry_limit) == (3.0, 11)
+    assert s.calibration.authorization_ttl_s == 120
+
+
+def test_r41_an_overlay_calibration_table_keeps_the_base_ttl(cfg: Path):
+    (cfg / "studio.toml").write_text("[calibration]\nauthorization_ttl_s = 120\n", encoding="utf-8")
+    (cfg / "studio.dev.toml").write_text("[calibration]\n", encoding="utf-8")
+    assert make(env="dev").calibration.authorization_ttl_s == 120
+
+
+def test_r41_an_overlay_calibration_table_leaves_the_code_default_when_the_base_sets_no_ttl(
+    cfg: Path,
+):
+    (cfg / "studio.toml").write_text("[calibration]\nsample_interval_s = 0.3\n", encoding="utf-8")
+    (cfg / "studio.dev.toml").write_text(
+        "[calibration]\nsample_interval_s = 0.5\n", encoding="utf-8"
+    )
+    s = make(env="dev")
+    assert (s.calibration.authorization_ttl_s, s.calibration.sample_interval_s) == (900, 0.5)
+
+
+@pytest.mark.parametrize("overlay", ["[persistence]\n", "[persistence]\nsurprise = 1\n"])
+def test_r41_any_persistence_table_in_the_overlay_is_refused(cfg: Path, overlay: str):
+    (cfg / "studio.toml").write_text(
+        "[persistence]\nclock_step_tolerance_s = 5\n", encoding="utf-8"
+    )
+    (cfg / "studio.dev.toml").write_text(overlay, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"R-41.*overlay file studio\.dev\.toml"):
+        make(env="dev")
+
+
+@pytest.mark.parametrize("good, expected", [(5, 5), ("7", 7), (" 12 ", 12), ("007", 7)])
+def test_the_retry_limit_accepts_an_int_or_digit_text(good: Any, expected: int):
+    assert IngestConfig(stability_retry_limit=good).stability_retry_limit == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [True, False, 5.0, 5.5, "+5", "-5", "5.0", "5e0", "", " ", "0x5", "５", "five", None],
+)
+def test_the_retry_limit_refuses_bool_float_signed_and_non_digit_text(bad: Any):
+    with pytest.raises(ValidationError):
+        IngestConfig(stability_retry_limit=bad)
+
+
+def test_the_retry_limit_refuses_a_toml_float(cfg: Path):
+    (cfg / "studio.toml").write_text("[ingest]\nstability_retry_limit = 5.0\n", encoding="utf-8")
+    with pytest.raises(ValidationError):
+        make(env="dev")
 
 
 def test_r41_keys_come_from_the_base_file_or_kwargs(cfg: Path):

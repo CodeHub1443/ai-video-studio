@@ -371,6 +371,34 @@ def test_duplicate_bases_are_rejected():
         validate_policy(PATHS, _with(dup), POLICY.deny)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        Scope("x1", PATHS.ltx_repo / "out", MatchMode.SUBTREE, L, studio_ops=frozenset({W})),
+        Scope(
+            "x2",
+            CACHE / "engine-scratch" / "ltx" / "runs",
+            MatchMode.SUBTREE,
+            L,
+            studio_ops=frozenset({W}),
+        ),
+        Scope(
+            "x3", CACHE / "engine-scratch" / "ltx", MatchMode.SUBTREE, C, studio_ops=frozenset({W})
+        ),
+        Scope(
+            "x4",
+            CACHE / "engine-scratch" / "ltx",
+            MatchMode.SUBTREE,
+            None,
+            studio_ops=frozenset({W}),
+        ),
+    ],
+)
+def test_studio_ops_is_only_allowed_on_an_engine_scratch_scope(bad: Scope):
+    with pytest.raises(ValueError, match="studio_ops is only for an engine scratch scope"):
+        validate_policy(PATHS, _with(bad), POLICY.deny)
+
+
 def test_the_multilink_flag_on_an_owned_scope_is_rejected():
     bad = Scope("p2", WS / "projects", MatchMode.SUBTREE, S, refuse_multilink_read=True)
     with pytest.raises(ValueError, match="refuse_multilink_read"):

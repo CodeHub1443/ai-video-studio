@@ -385,6 +385,7 @@ class RecoveryConfig(_Section):
 
 
 _NUMERIC_TEXT = re.compile(r"^\d+(\.\d+)?$")
+_INTEGER_TEXT = re.compile(r"[0-9]+")
 
 
 def _reject_bool_and_text(v: object) -> object:
@@ -451,9 +452,18 @@ class IngestConfig(_Section):
 
     @field_validator("stability_retry_limit", mode="before")
     @classmethod
-    def _not_a_bool(cls, v: object) -> object:
+    def _plain_integer(cls, v: object) -> object:
+        """An int, or a string of ASCII digits after strip (an environment variable carries only text).
+        Booleans, floats (``5.0`` too), signs and any other text are refused."""
         if isinstance(v, bool):
             raise ValueError("must be an integer, not a boolean")
+        if isinstance(v, str):
+            text = v.strip()
+            if not _INTEGER_TEXT.fullmatch(text):
+                raise ValueError("must be a plain integer (digits only)")
+            return int(text)
+        if isinstance(v, float):
+            raise ValueError("must be an integer, not a float")
         return v
 
 
@@ -472,10 +482,6 @@ _BASE_ONLY_ENV = frozenset(
         "STUDIO_CALIBRATION__AUTHORIZATION_TTL_S",
     }
 )
-_BASE_ONLY_OVERLAY_KEYS = {
-    "persistence": "clock_step_tolerance_s",
-    "calibration": "authorization_ttl_s",
-}
 
 
 def _refuse_breaker_in_environment() -> None:
@@ -510,10 +516,13 @@ def _refuse_breaker_in_overlay(overlay: Path) -> None:
     data = tomllib.loads(text)
     if "recovery" in data:
         raise ValueError(f"{_BREAKER_RULE}, not in the overlay file {overlay.name}")
-    for table, key in _BASE_ONLY_OVERLAY_KEYS.items():
-        section = data.get(table)
-        if isinstance(section, dict) and key in section:
-            raise ValueError(f"{_BASE_ONLY_RULE}, not in the overlay file {overlay.name}")
+    if (
+        "persistence" in data
+    ):  # its only key is base-only; a table would also replace the base table
+        raise ValueError(f"{_BASE_ONLY_RULE}, not in the overlay file {overlay.name}")
+    section = data.get("calibration")
+    if isinstance(section, dict) and "authorization_ttl_s" in section:
+        raise ValueError(f"{_BASE_ONLY_RULE}, not in the overlay file {overlay.name}")
 
 
 class _OverlayToml(TomlConfigSettingsSource):
@@ -538,7 +547,33 @@ class _OverlayToml(TomlConfigSettingsSource):
             )
         if self._overlay is not None:
             _refuse_breaker_in_overlay(self._overlay)
+            self._restore_base_ttl(data)
         return data
+
+    def _restore_base_ttl(self, data: dict[str, Any]) -> None:
+        """R-41: the files are merged shallowly, so an overlay ``[calibration]`` table replaces the base
+        table and would drop the base ``authorization_ttl_s``. Put the base file's value back (if it sets one).
+        No other key is merged."""
+        base = self._base_file()
+        if base is None:
+            return
+        try:
+            base_data = tomllib.loads(base.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        base_calibration = base_data.get("calibration")
+        if isinstance(base_calibration, dict) and "authorization_ttl_s" in base_calibration:
+            merged = data.setdefault("calibration", {})
+            if isinstance(merged, dict):
+                merged["authorization_ttl_s"] = base_calibration["authorization_ttl_s"]
+
+    def _base_file(self) -> Path | None:
+        files = self.toml_file_path
+        paths = files if isinstance(files, list) else [files]
+        for item in paths:
+            if isinstance(item, Path) and item != self._overlay:
+                return item
+        return None
 
 
 def _init_kwargs(source: PydanticBaseSettingsSource) -> Mapping[str, Any]:
