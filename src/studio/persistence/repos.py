@@ -40,8 +40,10 @@ from studio.persistence.records import (
     StopRequest,
 )
 from studio.persistence.vocab import (
+    CALIBRATION_EDGES,
     ENGINE_PHASE_EDGES,
     AttemptOutputKind,
+    CalibrationState,
     EventSubject,
     HolderKind,
 )
@@ -120,6 +122,83 @@ def _without(values: dict[str, Any], *names: str) -> dict[str, Any]:
     return {k: v for k, v in values.items() if k not in names}
 
 
+# Creation-time columns per table (design 3.6 and 2.2): a state move may never change them. An ``update_*`` whose
+# ``before`` and ``after`` differ in one of these raises ``ValueError`` before any statement runs.
+FROZEN_COLUMNS: dict[str, tuple[str, ...]] = {
+    "projects": ("slug",),
+    "shots": ("scene_id",),
+    "takes": (
+        "shot_id",
+        "number",
+        "identity_hash",
+        "identity_hash_complete",
+        "task_fingerprint",
+        "task_fingerprint_complete",
+        "seed",
+        "origin",
+        "source_take_id",
+    ),
+    "jobs": (
+        "project_id",
+        "task_json",
+        "identity_hash",
+        "identity_hash_complete",
+        "task_fingerprint",
+        "task_fingerprint_complete",
+        "recovery_policy_json",
+        "recovery_policy_digest",
+    ),
+    "attempts": (
+        "job_id",
+        "number",
+        "initiated_by",
+        "initiated_by_name",
+        "origin",
+        "previous_attempt_id",
+        "resume_artifact_version_id",
+        "resume_artifact_sha256",
+    ),
+    "asset_versions": (
+        "asset_id",
+        "project_id",
+        "version_number",
+        "object_sha256",
+        "metadata_json",
+        "provenance_json",
+        "created_at",
+    ),
+    "approvals": ("project_id", "subject_kind", "subject_id", "purpose", "authority"),
+    "slots": ("project_id", "owner_kind", "owner_id", "role", "direction", "media_type"),
+    "slot_bindings": (
+        "slot_id",
+        "sequence",
+        "position",
+        "version_id",
+        "sha256",
+        "take_id",
+        "upstream_slot_binding_id",
+        "supersedes_slot_binding_id",
+        "bound_by",
+        "bound_by_name",
+        "bound_at",
+        "reason",
+    ),
+    "engine_runs": ("engine_id", "holder_kind", "holder_id", "run_tag", "created_at"),
+    "calibration_runs": ("binding_id", "engine_id", "plan_json", "plan_token", "planned_at"),
+}
+
+
+def _checked_values(
+    table: str, old: Mapping[str, Any], new: Mapping[str, Any], key_column: str
+) -> dict[str, Any]:
+    """The columns an UPDATE may write: ``new`` without the key, after ``old`` and ``new`` agree on every
+    creation-time column of ``table``."""
+    changed = [c for c in FROZEN_COLUMNS[table] if old[c] != new[c]]
+    if changed:
+        raise ValueError(f"{table}: creation-time columns cannot change in an update: {changed}")
+    return _without(dict(new), key_column)
+
+
 def _first(tx: Tx, statement: Any) -> Any:
     return tx.conn.execute(statement).first()
 
@@ -163,7 +242,9 @@ def update_project(tx: Tx, before: Project, after: Project, *, via: Sequence[Str
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_project(after), "project_id"),
+        values=_checked_values(
+            "projects", codec.encode_project(before), codec.encode_project(after), "project_id"
+        ),
     )
 
 
@@ -222,7 +303,9 @@ def update_shot(tx: Tx, before: Shot, after: Shot, *, via: Sequence[StrEnum] = (
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_shot(after), "shot_id"),
+        values=_checked_values(
+            "shots", codec.encode_shot(before), codec.encode_shot(after), "shot_id"
+        ),
     )
 
 
@@ -302,7 +385,9 @@ def update_take(tx: Tx, before: Take, after: Take, *, via: Sequence[StrEnum] = (
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_take(after), "take_id"),
+        values=_checked_values(
+            "takes", codec.encode_take(before), codec.encode_take(after), "take_id"
+        ),
     )
 
 
@@ -343,7 +428,10 @@ def update_job(tx: Tx, before: Job, after: Job, *, via: Sequence[JobState] = ())
     for index, (source, target) in enumerate(zip(chain, chain[1:], strict=False)):
         last = index == len(chain) - 2
         check_job_transition(source, target, failure=after.failure if last else None)
-    values = _without(codec.encode_job(after), "job_id", "fingerprint_inputs_json")
+    values = _without(
+        _checked_values("jobs", codec.encode_job(before), codec.encode_job(after), "job_id"),
+        "fingerprint_inputs_json",
+    )
     _guarded_update(tx, schema.jobs, "job_id", before.job_id, "state", before.state.value, values)
     append_transition(
         tx,
@@ -455,7 +543,9 @@ def update_attempt(
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_attempt(after), "attempt_id"),
+        values=_checked_values(
+            "attempts", codec.encode_attempt(before), codec.encode_attempt(after), "attempt_id"
+        ),
         extra=extra,
     )
     _insert_links(
@@ -585,7 +675,12 @@ def update_version(
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_version(after, project_id), "version_id"),
+        values=_checked_values(
+            "asset_versions",
+            codec.encode_version(before, project_id),
+            codec.encode_version(after, project_id),
+            "version_id",
+        ),
     )
 
 
@@ -641,7 +736,12 @@ def update_approval(
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_approval(after, project_id), "approval_id"),
+        values=_checked_values(
+            "approvals",
+            codec.encode_approval(before, project_id),
+            codec.encode_approval(after, project_id),
+            "approval_id",
+        ),
     )
 
 
@@ -676,7 +776,7 @@ def update_slot(tx: Tx, before: Slot, after: Slot) -> None:
         before.slot_id,
         "state",
         before.state.value,
-        _without(codec.encode_slot(after), "slot_id"),
+        _checked_values("slots", codec.encode_slot(before), codec.encode_slot(after), "slot_id"),
     )
 
 
@@ -726,7 +826,12 @@ def update_binding(
         before=before.state,
         after=after.state,
         via=via,
-        values=_without(codec.encode_binding(after), "slot_binding_id"),
+        values=_checked_values(
+            "slot_bindings",
+            codec.encode_binding(before),
+            codec.encode_binding(after),
+            "slot_binding_id",
+        ),
     )
 
 
@@ -860,7 +965,9 @@ def update_engine_run(tx: Tx, before: EngineRun, after: EngineRun) -> None:
         before.run_id,
         "phase",
         before.phase.value,
-        _without(codec.encode_engine_run(after), "run_id"),
+        _checked_values(
+            "engine_runs", codec.encode_engine_run(before), codec.encode_engine_run(after), "run_id"
+        ),
     )
 
 
@@ -958,13 +1065,22 @@ def update_calibration_run(
     before: CalibrationRun,
     after: CalibrationRun,
     *,
-    via: Sequence[StrEnum] = (),
+    via: Sequence[CalibrationState] = (),
     extra: Mapping[str, Any] | None = None,
 ) -> None:
-    """Move a calibration run (guarded by the old state, one event). The edge table of design section 5.2
-    belongs to the calibration slice; this function checks the guard, not the edge."""
+    """Move a calibration run (guarded by the old state, one event). Every edge of ``before -> via... -> after``
+    must be in ``CALIBRATION_EDGES`` (design section 5.2); otherwise ``ValueError``."""
     _same_key(before.run_id, after.run_id)
-    values = _without(codec.encode_calibration_run(after), "run_id")
+    chain = [before.state, *via, after.state]
+    for source, target in zip(chain, chain[1:], strict=False):
+        if target not in CALIBRATION_EDGES[source]:
+            raise ValueError(f"calibration run {source.value} -> {target.value} is not an edge")
+    values = _checked_values(
+        "calibration_runs",
+        codec.encode_calibration_run(before),
+        codec.encode_calibration_run(after),
+        "run_id",
+    )
     _guarded_update(
         tx, schema.calibration_runs, "run_id", before.run_id, "state", before.state.value, values
     )

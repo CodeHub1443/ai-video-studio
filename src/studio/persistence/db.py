@@ -211,18 +211,20 @@ class Database:
         """Online backup of the database to ``data_root\\backups`` through the guard."""
         folder = authorize(self.policy, self.data_root / BACKUP_DIR, FsOp.WRITE, probe=self._probe)
         folder.path.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        stamp = self.clock.now().astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         target = authorize(
             self.policy,
             self.data_root / BACKUP_DIR / f"studio-{stamp}-{from_revision or 'empty'}.db",
             FsOp.WRITE,
             probe=self._probe,
         ).path
-        source = sqlite3.connect(self.db_path)
+        # The source is opened through the engine, so ``revalidate`` and the pragmas apply (design 2.6).
+        source = self.engine.raw_connection()
         try:
+            driver: sqlite3.Connection = source.driver_connection  # type: ignore[assignment]
             destination = sqlite3.connect(target)
             try:
-                source.backup(destination)
+                driver.backup(destination)
             finally:
                 destination.close()
         finally:

@@ -128,3 +128,94 @@ def test_backup_is_a_readable_sqlite_file(db: Database):
         assert con.execute("SELECT count(*) FROM alembic_version").fetchone() == (1,)
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------- F-4, F-5: revalidate, guarded backup, atomic upgrade
+
+
+def _count_revalidate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from studio.persistence import db as db_module
+
+    calls: list[int] = []
+    real = db_module.revalidate
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(db_module, "revalidate", counting)
+    return calls
+
+
+def test_every_new_connection_revalidates_the_authorization(db: Database, monkeypatch):
+    calls = _count_revalidate(monkeypatch)
+    for expected in (1, 2, 3):
+        with db.read():
+            pass
+        assert len(calls) == expected
+    with db.write():
+        pass
+    assert len(calls) == 4
+
+
+def test_the_backup_source_is_opened_through_the_engine_and_named_by_the_clock(
+    db: Database, env: Env, monkeypatch
+):
+    calls = _count_revalidate(monkeypatch)
+    path = db.backup("m04_0001")
+    assert len(calls) == 1  # the source connection went through ``revalidate`` (design 2.6)
+    stamp = env.clock.peek().strftime("%Y%m%dT%H%M%S%fZ")
+    assert path.name == f"studio-{stamp}-m04_0001.db"
+    con = sqlite3.connect(path)
+    try:
+        assert con.execute("SELECT count(*) FROM alembic_version").fetchone() == (1,)
+    finally:
+        con.close()
+
+
+def test_a_backup_refused_by_the_guard_stops_the_upgrade_before_any_ddl(env: Env, monkeypatch):
+    from studio.persistence import db as db_module
+
+    database = env.open()
+    real = db_module.authorize
+
+    def refusing(policy, path, op, **kwargs):
+        if "backups" in Path(path).parts:
+            raise AccessDenied("backups are not writable")
+        return real(policy, path, op, **kwargs)
+
+    monkeypatch.setattr(db_module, "authorize", refusing)
+    with pytest.raises(AccessDenied):
+        database.upgrade()
+    assert database.schema_status() is SchemaStatus.EMPTY
+    with database.read() as tx:
+        tables = tx.conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).all()
+    assert tables == []  # no DDL ran
+    assert not (env.data_root / "backups").exists() or not list(
+        (env.data_root / "backups").glob("*.db")
+    )
+    database.close()
+
+
+def test_a_crash_during_the_upgrade_leaves_the_database_empty_and_a_reupgrade_succeeds(env: Env):
+    from studio.persistence.db import InjectedCrash
+
+    database = env.open()
+    database.arm_crash_after(1)
+    with pytest.raises(InjectedCrash):
+        database.upgrade()
+    database.disarm_crash()
+    assert database.schema_status() is SchemaStatus.EMPTY
+    with database.read() as tx:
+        assert (
+            tx.conn.exec_driver_sql(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table'"
+            ).scalar_one()
+            == 0
+        )
+    result = database.upgrade()
+    assert result.from_revision is None and result.to_revision == code_revision()
+    assert database.schema_status() is SchemaStatus.CURRENT
+    database.close()

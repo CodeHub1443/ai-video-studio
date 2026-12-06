@@ -49,6 +49,7 @@ from studio.domain.states import (
     SlotBindingState,
     TakeState,
 )
+from studio.domain.validation import _CURRENT_APPROVAL_STATES
 from studio.domain.vocab import MediaType
 from studio.domain.workflow import ApprovalAuthority, ApprovalPurpose, ApprovalSubjectKind
 from studio.persistence.vocab import (
@@ -238,6 +239,18 @@ approvals = _t(
     _enum("authority", ApprovalAuthority),
 )
 Index("ix_approvals_subject", approvals.c.subject_kind, approvals.c.subject_id)
+# Mirrors the domain rule approval.multiple_current (validation.py): one current approval per subject and purpose.
+# "Current" is exactly the domain's set of states, so the two cannot drift apart.
+Index(
+    "uq_approvals_current",
+    approvals.c.subject_kind,
+    approvals.c.subject_id,
+    approvals.c.purpose,
+    unique=True,
+    sqlite_where=text(
+        "state IN (" + ", ".join(f"'{s.value}'" for s in _CURRENT_APPROVAL_STATES) + ")"
+    ),
+)
 
 takes = _t(
     "takes",

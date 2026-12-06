@@ -39,8 +39,7 @@ class VersionSource(StrEnum):
 
 
 class CalibrationState(StrEnum):
-    """States of a ``CalibrationRun`` (design section 5.2). S1 stores them and writes only the two startup edges
-    (RUNNING -> ABORTED, AUTHORIZED -> EXPIRED); the full edge table belongs to the calibration slice."""
+    """States of a ``CalibrationRun`` (design section 5.2). The edge table is ``CALIBRATION_EDGES``."""
 
     PLANNED = "planned"
     AUTHORIZED = "authorized"
@@ -49,6 +48,23 @@ class CalibrationState(StrEnum):
     ABORTED = "aborted"
     FAILED = "failed"
     EXPIRED = "expired"
+
+
+# Every edge of the calibration state table (design section 5.2). EXPIRED, FAILED, ABORTED and COMPLETED are
+# terminal. ``update_calibration_run`` refuses any edge that is not listed here.
+CALIBRATION_EDGES: dict[CalibrationState, frozenset[CalibrationState]] = {
+    CalibrationState.PLANNED: frozenset({CalibrationState.AUTHORIZED, CalibrationState.EXPIRED}),
+    CalibrationState.AUTHORIZED: frozenset(
+        {CalibrationState.RUNNING, CalibrationState.EXPIRED, CalibrationState.FAILED}
+    ),
+    CalibrationState.RUNNING: frozenset(
+        {CalibrationState.COMPLETED, CalibrationState.ABORTED, CalibrationState.FAILED}
+    ),
+    CalibrationState.COMPLETED: frozenset(),
+    CalibrationState.ABORTED: frozenset(),
+    CalibrationState.FAILED: frozenset(),
+    CalibrationState.EXPIRED: frozenset(),
+}
 
 
 class StopTargetKind(StrEnum):

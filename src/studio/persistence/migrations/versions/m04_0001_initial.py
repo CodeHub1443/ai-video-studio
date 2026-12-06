@@ -180,6 +180,9 @@ CREATE TABLE approvals (
 CREATE INDEX ix_approvals_subject ON approvals (subject_kind, subject_id)
     """,
     """
+CREATE UNIQUE INDEX uq_approvals_current ON approvals (subject_kind, subject_id, purpose) WHERE state IN ('pending', 'approved', 'rejected')
+    """,
+    """
 CREATE TABLE slots (
 	slot_id TEXT NOT NULL,
 	project_id TEXT NOT NULL,

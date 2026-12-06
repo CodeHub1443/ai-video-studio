@@ -13,10 +13,11 @@ from tests.persistence.builders import T0, scenario
 
 from studio.domain.assets import ObjectRef
 from studio.domain.errors import InvalidTransition
-from studio.domain.states import AttemptState, ShotState, TakeState
+from studio.domain.states import ApprovalState, AttemptState, JobState, ShotState, TakeState
 from studio.persistence import repos
 from studio.persistence.db import Database
 from studio.persistence.records import (
+    CalibrationRun,
     EngineRun,
     EngineVersionObservation,
     GpuLease,
@@ -25,6 +26,7 @@ from studio.persistence.records import (
 )
 from studio.persistence.repos import DuplicateRowError, StaleStateError
 from studio.persistence.vocab import (
+    CalibrationState,
     EnginePhase,
     HolderKind,
     StopKind,
@@ -347,3 +349,163 @@ def test_busy_timeout_lets_a_second_writer_wait_then_fail(env, db: Database):
                 pass
     other.close()
     assert sqlite3.sqlite_version
+
+
+# ---------------------------------------------------------------- F-6: creation-time columns are frozen
+
+
+def _scenario_in(db: Database):
+    sc = scenario()
+    with db.write() as tx:
+        builders.insert_scenario(tx, sc)
+    return sc
+
+
+def test_a_take_move_cannot_rewrite_the_seed_the_fingerprints_or_the_shot(db: Database):
+    sc = scenario()
+    take = replace(sc.take, state=TakeState.PLANNED, output_version_ids=())
+    with db.write() as tx:
+        builders.insert_scenario(tx, replace(sc, take=take), with_inputs=False)
+    other_fp = replace(take.task_fingerprint, digest="7" * 64)
+    other_id = replace(take.identity_hash, digest="6" * 64)
+    for changed in (
+        replace(take, state=TakeState.GENERATING, seed=take.seed + 1),
+        replace(take, state=TakeState.GENERATING, task_fingerprint=other_fp),
+        replace(take, state=TakeState.GENERATING, identity_hash=other_id),
+        replace(take, state=TakeState.GENERATING, shot_id="SH2"),
+    ):
+        with pytest.raises(ValueError, match="creation-time columns"):
+            with db.write() as tx:
+                repos.update_take(tx, take, changed)
+    with db.read() as tx:
+        assert repos.get_take(tx, "TK1") == take  # nothing was written, no event either
+    with db.write() as tx:  # the allowed part of a move still works
+        repos.update_take(tx, take, replace(take, state=TakeState.GENERATING))
+
+
+def test_a_job_move_cannot_rewrite_the_task_or_the_fingerprints(db: Database):
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+        _, job, _ = builders.insert_live(tx)
+    assert job.task_fingerprint is not None
+    other_task = builders.task(99)
+    other_fp = replace(job.task_fingerprint, digest="5" * 64)
+    for changed in (
+        replace(job, state=JobState.INGESTING, task=other_task),
+        replace(job, state=JobState.INGESTING, task_fingerprint=other_fp),
+    ):
+        with pytest.raises(ValueError, match="creation-time columns"):
+            with db.write() as tx:
+                repos.update_job(tx, job, changed)
+    with db.read() as tx:
+        assert repos.get_job(tx, job.job_id) == job
+    with db.write() as tx:
+        repos.update_job(tx, job, replace(job, state=JobState.INGESTING))
+
+
+def test_an_attempt_move_cannot_rewrite_its_number_or_its_initiator(db: Database):
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+        _, _, attempt = builders.insert_live(tx)
+    running = attempt
+    for changed in (replace(running, state=AttemptState.INGESTING, job_id="J9"),):
+        with pytest.raises(ValueError, match="creation-time columns"):
+            with db.write() as tx:
+                repos.update_attempt(tx, running, changed)
+    with db.write() as tx:
+        repos.update_attempt(tx, running, replace(running, state=AttemptState.INGESTING))
+
+
+def test_a_shot_move_cannot_move_the_shot_to_another_scene(db: Database):
+    sc = _scenario_in(db)
+    with pytest.raises(ValueError, match="creation-time columns"):
+        with db.write() as tx:
+            repos.update_shot(
+                tx, sc.shot, replace(sc.shot, state=ShotState.CANCELED, scene_id="SC2")
+            )
+
+
+def test_every_frozen_column_exists_in_its_table():
+    from studio.persistence import schema
+    from studio.persistence.repos import FROZEN_COLUMNS
+
+    for table, columns in FROZEN_COLUMNS.items():
+        assert set(columns) <= set(schema.metadata.tables[table].c.keys()), table
+
+
+# ---------------------------------------------------------------- F-7: the calibration edge table
+
+
+def _calibration(state: CalibrationState, **over):
+    return CalibrationRun(
+        run_id="CR1",
+        binding_id="ltx_streaming.ltx25.t2v",
+        engine_id="ltx_streaming",
+        state=state,
+        plan={"frames": 17},
+        plan_token="a" * 64,
+        planned_at=T0,
+        **over,
+    )
+
+
+def test_a_calibration_edge_outside_the_table_of_section_5_2_is_refused(db: Database):
+    planned = _calibration(CalibrationState.PLANNED)
+    with db.write() as tx:
+        repos.insert_calibration_run(tx, planned)
+    authorized = _calibration(
+        CalibrationState.AUTHORIZED, authorized_by="operator", authorized_at=T0, max_minutes=30
+    )
+    with pytest.raises(ValueError, match="not an edge"):
+        with db.write() as tx:  # PLANNED -> RUNNING skips the authorization
+            repos.update_calibration_run(
+                tx, planned, replace(authorized, state=CalibrationState.RUNNING)
+            )
+    with pytest.raises(ValueError, match="not an edge"):
+        with db.write() as tx:  # a terminal state has no way out
+            repos.update_calibration_run(
+                tx, replace(planned, state=CalibrationState.EXPIRED), planned
+            )
+    with db.write() as tx:  # PLANNED -> AUTHORIZED is an edge
+        repos.update_calibration_run(tx, planned, authorized)
+    with db.read() as tx:
+        assert repos.get_calibration_run(tx, "CR1") == authorized
+
+
+def test_the_calibration_edge_table_has_no_edge_out_of_a_terminal_state():
+    from studio.persistence.vocab import CALIBRATION_EDGES
+
+    terminal = {
+        CalibrationState.COMPLETED,
+        CalibrationState.ABORTED,
+        CalibrationState.FAILED,
+        CalibrationState.EXPIRED,
+    }
+    assert set(CALIBRATION_EDGES) == set(CalibrationState)
+    assert all(CALIBRATION_EDGES[s] == frozenset() for s in terminal)
+    assert sum(len(v) for v in CALIBRATION_EDGES.values()) == 8
+
+
+# ---------------------------------------------------------------- F-10: one current approval per subject
+
+
+def test_the_database_mirrors_approval_multiple_current(db: Database):
+    sc = _scenario_in(db)
+    with pytest.raises(IntegrityError, match="UNIQUE"):
+        with db.write() as tx:
+            repos.insert_approval(tx, replace(sc.review, approval_id="AP7"), "P1")
+    with (
+        db.write() as tx
+    ):  # a canceled approval is not current: any number may sit beside the live one
+        repos.insert_approval(
+            tx, replace(sc.review, approval_id="AP7", state=ApprovalState.CANCELED), "P1"
+        )
+        repos.insert_approval(
+            tx, replace(sc.review, approval_id="AP8", state=ApprovalState.CANCELED), "P1"
+        )
+    with db.read() as tx:
+        sql = tx.conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE name = 'uq_approvals_current'"
+        ).scalar_one()
+    # exactly the domain's "current" states
+    assert "'pending', 'approved', 'rejected'" in sql and "stale" not in sql
