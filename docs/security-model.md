@@ -20,7 +20,7 @@ Three actors: the **studio**, **ComfyUI** and **LTX**. Four operations: read, wr
 | `<cache>\handoff\ltx\**` (scope `ltx_handoff`) | studio | read, write, delete, move-source | **LTX reads** (nothing else) |
 | `<cache>\engine-scratch\ltx\**` (scope `ltx_scratch`) | LTX | read, write, delete (lifecycle, see section 3); **not** move-source | LTX reads and writes |
 | `<inbox_root>` (scope `operator_inbox`, default `E:\AI_VIDEO_STUDIO\inbox`) | nobody | **read only**; the deny rule `inbox` refuses every mutation for every actor | nothing |
-| five LTX version paths: `<ltx>\.git\HEAD`, `.git\packed-refs`, `.git\refs\heads\**`, `render.py`, `stream\*.py` (direct entries) | nobody | **read only** | nothing |
+| five LTX version paths: `<ltx>\.git\HEAD`, `.git\packed-refs`, `.git\refs\heads` (the folder `.git\refs\heads` and everything below it), `render.py`, `stream\*.py` (direct entries) | nobody | **read only** | nothing |
 | `<ltx>\episodes`, `<ltx>\prompts` | nobody | **nothing** (undecided D11) | nothing |
 | everything else, including the rest of `outputs\`, `software\` | - | read nothing, write nothing (default deny; `software\` and models explicitly denied for mutation) | - |
 
