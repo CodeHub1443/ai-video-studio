@@ -22,7 +22,7 @@ from sqlalchemy import Table, insert, select, update
 from studio.domain.assets import Asset, AssetVersion, LineageEdge, ObjectRef
 from studio.domain.production import Project, Scene, Shot, Take
 from studio.domain.slots import Slot, SlotBinding
-from studio.domain.states import ALL_TABLES, AttemptState, JobState
+from studio.domain.states import ALL_TABLES, RESOLVED_REQUIRED_JOB_STATES, AttemptState, JobState
 from studio.domain.validation import DomainSnapshot
 from studio.domain.workflow import Approval, Attempt, Job, check_job_transition
 from studio.persistence import codec, schema
@@ -122,8 +122,6 @@ def _without(values: dict[str, Any], *names: str) -> dict[str, Any]:
     return {k: v for k, v in values.items() if k not in names}
 
 
-# Creation-time columns per table (design 3.6 and 2.2): a state move may never change them. An ``update_*`` whose
-# ``before`` and ``after`` differ in one of these raises ``ValueError`` before any statement runs.
 FROZEN_COLUMNS: dict[str, tuple[str, ...]] = {
     "projects": ("slug",),
     "shots": ("scene_id",),
@@ -138,16 +136,7 @@ FROZEN_COLUMNS: dict[str, tuple[str, ...]] = {
         "origin",
         "source_take_id",
     ),
-    "jobs": (
-        "project_id",
-        "task_json",
-        "identity_hash",
-        "identity_hash_complete",
-        "task_fingerprint",
-        "task_fingerprint_complete",
-        "recovery_policy_json",
-        "recovery_policy_digest",
-    ),
+    "jobs": ("project_id", "recovery_policy_json", "recovery_policy_digest"),
     "attempts": (
         "job_id",
         "number",
@@ -186,6 +175,32 @@ FROZEN_COLUMNS: dict[str, tuple[str, ...]] = {
     "engine_runs": ("engine_id", "holder_kind", "holder_id", "run_tag", "created_at"),
     "calibration_runs": ("binding_id", "engine_id", "plan_json", "plan_token", "planned_at"),
 }
+
+
+"""Contract of ``FROZEN_COLUMNS`` (design 3.6 and 2.2).
+
+Per table, the columns fixed when the row is created. An ``update_*`` whose ``before`` and ``after`` differ in
+one of them raises ``ValueError`` before any statement runs, so a state move can never rewrite them. They are
+unconditional, with one exception: ``JOB_RESOLUTION_COLUMNS`` (the jobs ``task_json``, ``identity_hash``,
+``identity_hash_complete``, ``task_fingerprint``, ``task_fingerprint_complete`` and
+``fingerprint_inputs_json``) may change in ``update_job`` while the stored job state is NOT in
+``RESOLVED_REQUIRED_JOB_STATES`` (resolution of an unresolved job), and are frozen once it is. The jobs
+``project_id``, ``recovery_policy_json`` and ``recovery_policy_digest`` stay frozen always, and a take's
+fingerprints are fixed at take creation.
+"""
+
+# The jobs columns that are fixed by resolution rather than by creation (R-54): a job may exist UNRESOLVED
+# (no persisted seed, no fingerprints), and the domain requires the resolved task and both fingerprints only
+# in ``RESOLVED_REQUIRED_JOB_STATES``. ``update_job`` therefore lets these change while the STORED (old) job
+# state is outside that set, and freezes them once it is inside.
+JOB_RESOLUTION_COLUMNS: tuple[str, ...] = (
+    "task_json",
+    "identity_hash",
+    "identity_hash_complete",
+    "task_fingerprint",
+    "task_fingerprint_complete",
+    "fingerprint_inputs_json",
+)
 
 
 def _checked_values(
@@ -420,18 +435,47 @@ def list_jobs(
     return tuple(codec.decode_job(r) for r in tx.conn.execute(statement).all())
 
 
-def update_job(tx: Tx, before: Job, after: Job, *, via: Sequence[JobState] = ()) -> None:
+def update_job(
+    tx: Tx,
+    before: Job,
+    after: Job,
+    *,
+    via: Sequence[JobState] = (),
+    fingerprint_inputs_json: str | None = None,
+) -> None:
     """Move a job. Every edge of ``before -> via... -> after`` goes through ``check_job_transition``; the
-    failure record is required only on the last edge (WAITING_RESOURCES -> FAILED needs a refusal)."""
+    failure record is required only on the last edge (WAITING_RESOURCES -> FAILED needs a refusal).
+
+    Resolution (R-54): while ``before.state`` is outside ``RESOLVED_REQUIRED_JOB_STATES`` the task, both
+    fingerprints and ``fingerprint_inputs_json`` may change (``fingerprint_inputs_json=None`` keeps the stored
+    text). Once ``before.state`` is inside that set they are frozen: a different task, fingerprint or inputs
+    text raises ``ValueError``."""
     _same_key(before.job_id, after.job_id)
     chain = [before.state, *via, after.state]
     for index, (source, target) in enumerate(zip(chain, chain[1:], strict=False)):
         last = index == len(chain) - 2
         check_job_transition(source, target, failure=after.failure if last else None)
-    values = _without(
-        _checked_values("jobs", codec.encode_job(before), codec.encode_job(after), "job_id"),
-        "fingerprint_inputs_json",
-    )
+    old_row = codec.encode_job(before)
+    new_row = codec.encode_job(after, fingerprint_inputs_json)
+    values = _checked_values("jobs", old_row, new_row, "job_id")
+    if before.state in RESOLVED_REQUIRED_JOB_STATES:
+        stored_inputs = _scalar(
+            tx,
+            select(schema.jobs.c.fingerprint_inputs_json).where(
+                schema.jobs.c.job_id == before.job_id
+            ),
+        )
+        changed = [c for c in JOB_RESOLUTION_COLUMNS[:-1] if old_row[c] != new_row[c]]
+        if fingerprint_inputs_json is not None and fingerprint_inputs_json != stored_inputs:
+            changed.append("fingerprint_inputs_json")
+        if changed:
+            raise ValueError(
+                f"jobs: creation-time columns cannot change in an update of a resolved "
+                f"({before.state}) job: {changed}"
+            )
+        values = _without(values, *JOB_RESOLUTION_COLUMNS)
+    elif fingerprint_inputs_json is None:
+        values = _without(values, "fingerprint_inputs_json")
     _guarded_update(tx, schema.jobs, "job_id", before.job_id, "state", before.state.value, values)
     append_transition(
         tx,

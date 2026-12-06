@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from tests.persistence import builders
 from tests.persistence.builders import T0, scenario
@@ -14,7 +15,7 @@ from tests.persistence.builders import T0, scenario
 from studio.domain.assets import ObjectRef
 from studio.domain.errors import InvalidTransition
 from studio.domain.states import ApprovalState, AttemptState, JobState, ShotState, TakeState
-from studio.persistence import repos
+from studio.persistence import repos, schema
 from studio.persistence.db import Database
 from studio.persistence.records import (
     CalibrationRun,
@@ -401,6 +402,99 @@ def test_a_job_move_cannot_rewrite_the_task_or_the_fingerprints(db: Database):
         assert repos.get_job(tx, job.job_id) == job
     with db.write() as tx:
         repos.update_job(tx, job, replace(job, state=JobState.INGESTING))
+
+
+def _resolution_set(*, resolved: bool):
+    """A GENERATING take and its job: UNRESOLVED (READY, no seed, no fingerprints) or RESOLVED (RUNNING),
+    plus the resolved form of the job and the text of its fingerprint inputs."""
+    from studio.persistence.codec import encode_fingerprint_inputs
+
+    take, resolved_job, _ = builders.live_attempt_set()
+    inputs = encode_fingerprint_inputs(*scenario(11).fingerprint_inputs)
+    unresolved_task = replace(
+        resolved_job.task, creative=replace(resolved_job.task.creative, seed=None)
+    )
+    unresolved = replace(
+        resolved_job,
+        state=JobState.READY,
+        task=unresolved_task,
+        identity_hash=None,
+        task_fingerprint=None,
+    )
+    return take, (resolved_job if resolved else unresolved), resolved_job, inputs
+
+
+def test_an_unresolved_job_can_be_resolved_by_its_move(db: Database):
+    take, unresolved, resolved_job, inputs = _resolution_set(resolved=False)
+    assert not unresolved.task.is_resolved
+    after = replace(resolved_job, state=JobState.WAITING_RESOURCES)
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+        repos.insert_take(tx, take)
+        repos.insert_job(tx, unresolved)
+    with db.write() as tx:
+        repos.update_job(tx, unresolved, after, fingerprint_inputs_json=inputs)
+    with db.read() as tx:
+        assert (
+            repos.get_job(tx, after.job_id) == after
+        )  # decode re-checks the fingerprints against the inputs
+        stored = tx.conn.execute(
+            select(schema.jobs.c.fingerprint_inputs_json).where(
+                schema.jobs.c.job_id == after.job_id
+            )
+        ).scalar_one()
+    assert stored == inputs
+
+
+def test_a_resolved_job_move_cannot_rewrite_its_task_or_fingerprints_or_inputs(db: Database):
+    take, job, _, inputs = _resolution_set(resolved=True)
+    assert job.task_fingerprint is not None and job.identity_hash is not None
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+        repos.insert_take(tx, take)
+        repos.insert_job(tx, job, inputs)
+    other_inputs = inputs.replace('"template_sha256"', '"template_sha256_x"')
+    assert other_inputs != inputs
+    attempts = (
+        ({"task": builders.task(99)}, None),
+        ({"task_fingerprint": replace(job.task_fingerprint, digest="5" * 64)}, None),
+        ({"identity_hash": replace(job.identity_hash, digest="6" * 64)}, None),
+        ({}, other_inputs),
+    )
+    for over, new_inputs in attempts:
+        with pytest.raises(ValueError, match="creation-time columns"):
+            with db.write() as tx:
+                repos.update_job(
+                    tx,
+                    job,
+                    replace(job, state=JobState.INGESTING, **over),
+                    fingerprint_inputs_json=new_inputs,
+                )
+    with db.read() as tx:
+        assert repos.get_job(tx, job.job_id) == job
+    with db.write() as tx:  # the same inputs text is not a change
+        repos.update_job(
+            tx, job, replace(job, state=JobState.INGESTING), fingerprint_inputs_json=inputs
+        )
+
+
+def test_a_resolved_job_move_cannot_rewrite_its_recovery_policy(db: Database):
+    from studio.domain.recovery import RecoveryPolicySnapshot
+
+    take, job, _, inputs = _resolution_set(resolved=True)
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+        repos.insert_take(tx, take)
+        repos.insert_job(tx, job, inputs)
+    other = RecoveryPolicySnapshot(
+        source="binding:test", max_infrastructure_retries=9, max_resumes=9, max_resume_depth=9
+    )
+    assert other != job.recovery_policy
+    with pytest.raises(ValueError, match="creation-time columns"):
+        with db.write() as tx:
+            repos.update_job(tx, job, replace(job, state=JobState.INGESTING, recovery_policy=other))
+    with db.read() as tx:
+        assert repos.get_job(tx, job.job_id) == job
 
 
 def test_an_attempt_move_cannot_rewrite_its_number_or_its_initiator(db: Database):
