@@ -17,6 +17,10 @@ Three actors: the **studio**, **ComfyUI** and **LTX**. Four operations: read, wr
 | `models`, LTX weights | nobody | **read only** | not modelled by the policy (see below) |
 | `<comfyui_output_dir>\studio\**` | ComfyUI | **read/import only** | ComfyUI writes |
 | `<ltx>\videos\studio\**`, `<ltx>\{latents,logs,previews}\studio-*` | LTX | **read/import only** | LTX writes |
+| `<cache>\handoff\ltx\**` (scope `ltx_handoff`) | studio | read, write, delete, move-source | **LTX reads** (nothing else) |
+| `<cache>\engine-scratch\ltx\**` (scope `ltx_scratch`) | LTX | read, write, delete (lifecycle, see section 3); **not** move-source | LTX reads and writes |
+| `<inbox_root>` (scope `operator_inbox`, default `E:\AI_VIDEO_STUDIO\inbox`) | nobody | **read only**; the deny rule `inbox` refuses every mutation for every actor | nothing |
+| five LTX version paths: `<ltx>\.git\HEAD`, `.git\packed-refs`, `.git\refs\heads` (the folder `.git\refs\heads` and everything below it), `render.py`, `stream\*.py` (direct entries) | nobody | **read only** | nothing |
 | `<ltx>\episodes`, `<ltx>\prompts` | nobody | **nothing** (undecided D11) | nothing |
 | everything else, including the rest of `outputs\`, `software\` | - | read nothing, write nothing (default deny; `software\` and models explicitly denied for mutation) | - |
 
@@ -26,8 +30,21 @@ The consequences for ADR-0006's "move" and hardlink read-only-attribute steps ar
 **Engine reads of models are not modelled by the policy.** The engines run out of process and read their model
 files directly; `AccessPolicy.check` would deny an engine actor any read outside a scope that engine owns, and
 the only engine access meant to be checked against the policy is an output target (section 3). The
-amendment in ADR-0009 (user decision I-7; accepted, UD-18, not yet implemented) covers engine reads of studio
-handoff inputs and engine scratch writes, not engine reads of models.
+amendment in ADR-0009 (user decision I-7; accepted, UD-18) is implemented as the `ltx_handoff` and `ltx_scratch`
+scopes of ADR-0012 a (accepted, UD-23). It covers engine reads of studio handoff inputs and engine scratch
+reads and writes, not engine reads of models. What the engine will touch is checked lexically before launch:
+`check(prompt_file, Actor.LTX, READ)` and `check(scratch\...\temp, Actor.LTX, WRITE)`.
+
+**LTX version scopes (ADR-0012 e).** Five scopes owned by nobody make the plain-file reads that identify the LTX
+version pass through `authorize(READ)`. They are an explicit read-only exception to ADR-0003's guard clause, for
+these five paths only. No git process ever runs in the LTX repository. `episodes\` and `prompts\` stay closed
+to every actor, and the deny rules are evaluated before any scope. **Stated limit:** listing the folder
+`<ltx>\stream` itself is a directory read outside every scope (`NAME_SUFFIX` covers only the entries below it);
+each listed `*.py` file is then read only through `authorize(READ)`.
+
+**Operator inbox (ADR-0012 b).** `PathsConfig.inbox_root` holds operator inputs only (prompt files, the ComfyUI
+template export). The studio reads it through `authorize(READ)`, never writes or deletes there, and no engine has
+access. Planner and review reports live outside every studio scope.
 
 ## 2. Pinned namespaces *(approved)*
 
@@ -37,11 +54,39 @@ Settings keys that could change them (`output_subdir`, `studio_category`, `name_
 `studio_outputs_subdir`) no longer exist and are rejected. They restate ADR-0002/0003 and have not been
 checked against what the engines actually write (U-4).
 
+The I-7 layout is pinned the same way (ADR-0012 a; `studio.config.namespaces`):
+`<cache_root>\handoff\<engine>\<job_id>\a<n>\` (`HANDOFF_SUBDIR`) and
+`<cache_root>\engine-scratch\<engine>\` (`ENGINE_SCRATCH_SUBDIR`) with `runs\<job_id>\a<n>\temp\` per attempt
+and `persistent\{hf,torch,xdg,cuda,triton}\` per engine; a calibration run uses `<run_id>\c1\` instead of
+`<job_id>\a<n>\`. In M0.4 `<engine>` is `ltx` only. The LTX version paths (`.git\HEAD`, `.git\packed-refs`,
+`.git\refs\heads`, `render.py`, `stream`, suffix `.py`) are pinned too.
+
 ## 3. Layers of enforcement
 
 1. **Lexical pre-check** `AccessPolicy.check(path, actor, op)` (`studio.config.scopes`): default deny,
    deny rules first, then scopes; each scope says which actor may perform which operation. It is a
    necessary condition only, because strings cannot reveal links or races.
+   - **Most specific scope wins** (ADR-0012 c). Only the deepest scope that contains the path decides, so the
+     result never depends on the order of the scope list (tests run every case in both orders). The rule widens
+     nothing: deny rules still come first, no pre-existing scope nests inside another, and inside
+     `ltx_scratch` it narrows the studio from the enclosing `cache` scope.
+   - **Scope fields.** `Scope.engine_reads` names engines that may READ a scope they do not own
+     (`ltx_handoff`: LTX). `Scope.studio_ops` lists operations the studio may perform, besides READ, in a scope
+     it does not own (`ltx_scratch`: write and delete). `Scope.refuse_multilink_read` is described under
+     "Multi-link files". New match modes: `EXACT` (the base path only) and `NAME_SUFFIX` (entries directly
+     below the base whose name ends in the suffix).
+   - **Stated limit of `studio_ops` (R-44, tracked T-43).** `ltx_scratch` grants the studio write and delete
+     over the whole scope. A lexical policy cannot tell creating a folder from writing a file, or `runs\` from
+     `persistent\`, so this is a **lexical over-grant**. The intended lifecycle is narrower: create only the
+     attempt folder and, once, the `persistent\` folders; delete `runs\<job>\a<n>` only after the attempt is
+     terminal; empty `persistent\` only through `studio scratch clear` under the single-instance lock. It is
+     enforced later by the handle-based file layer (S2b) and the engine slices (S7, S11), not by this policy.
+     Move-source is not granted.
+   - **Build checks** (`build_access_policy` / `validate_policy`): a scope may not allow what a deny rule
+     forbids; an engine-owned scope below `cache_root` is exactly `<cache_root>\engine-scratch\<engine>`, any
+     other engine-owned scope lies inside its engine tree; an engine read grant is a studio-owned scope exactly
+     `<cache_root>\handoff\<engine>`; no two scopes share a base; `refuse_multilink_read` is set only on
+     scopes nobody owns.
 2. **Mandatory real-path validation** `authorize(policy, path, op)` (`studio.config.guard`) *(approved)*:
    the only way to obtain an `Authorization`. It performs no file operation. It requires that
    - the pre-check passes;
@@ -67,7 +112,12 @@ An existing target with more than one hard link has a second name that may lie o
 |---|---|
 | write, delete, move-source (any scope) | refused |
 | read in a studio-owned or engine-owned scope | refused |
-| read in a read-only scope (`assets`, `models`, LTX weights) | allowed, recorded as `Authorization.multi_link` |
+| read in a read-only scope (`assets`, `models`, LTX weights) | allowed, recorded as `Authorization.multi_link` (ADR-0008 U-16, unchanged) |
+| read in a read-only scope with `refuse_multilink_read` (`operator_inbox` and the five LTX version scopes) | **refused** (ADR-0012 d): a hard link from the inbox to a file under LTX's protected `prompts\` must not be read |
+| read in `ltx_handoff` or `ltx_scratch` | refused (owned scopes) |
+
+`authorize` allows a flagged multi-link read only when `scope.owner is None` and the scope does not set
+`refuse_multilink_read`; this is the only condition ADR-0012 changed in `authorize`.
 
 ### What an `Authorization` guarantees
 It can be built only with a token private to the guard module; it refuses attribute assignment and deletion,

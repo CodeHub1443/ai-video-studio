@@ -51,3 +51,23 @@ render_script = "render.py"
 [ffmpeg]
 ffmpeg = "ffmpeg"
 ffprobe = "ffprobe"
+
+# --- M0.4 settings (ADR-0012, design section 4 item 7). ALL VALUES ARE PROVISIONAL and NOT CALIBRATED. ---
+
+[persistence]
+# Largest backwards wall-clock step (seconds) the event log absorbs; a bigger one refuses the append.
+# BASE FILE ONLY (ruling R-41): a STUDIO_PERSISTENCE* variable or an overlay entry is a settings error.
+# Number from 0 to 10 (an integer is fine).
+clock_step_tolerance_s = 2.0
+
+[calibration]
+# Seconds a human calibration authorization stays valid. BASE FILE ONLY (ruling R-41), integer 60..3600.
+authorization_ttl_s = 900
+# NVML sampling period during a calibration run, seconds, 0.05..2.0. Normal layering applies.
+sample_interval_s = 0.25
+
+[ingest]
+# Two looks this many seconds apart must see an unchanged size and time (0.1..60). Normal layering.
+stability_interval_s = 2.0
+# Retries with back-off before the attempt fails with INTEGRITY (integer 1..20). Normal layering.
+stability_retry_limit = 5

@@ -37,6 +37,17 @@ ASSETS = Path(r"E:\AI_VIDEO_STUDIO\assets")
 LTX_MODELS = Path(r"E:\AI-Data\LTX25")
 COMFY_OUT = Path(r"E:\AI_VIDEO_STUDIO\comfyui\ComfyUI\output\studio")
 LTX_VIDEOS = Path(r"E:\Dev\ltx25-igpu-streaming\videos\studio")
+INBOX = Path(r"E:\AI_VIDEO_STUDIO\inbox")
+HANDOFF = Path(r"E:\AI_VIDEO_STUDIO\cache\handoff\ltx")
+SCRATCH = Path(r"E:\AI_VIDEO_STUDIO\cache\engine-scratch\ltx")
+LTX_ROOT = Path(r"E:\Dev\ltx25-igpu-streaming")
+VERSION_FILES = [
+    LTX_ROOT / ".git" / "HEAD",
+    LTX_ROOT / ".git" / "packed-refs",
+    LTX_ROOT / ".git" / "refs" / "heads" / "main",
+    LTX_ROOT / "render.py",
+    LTX_ROOT / "stream" / "a.py",
+]
 
 
 def _key(path: Path | str) -> str:
@@ -551,11 +562,13 @@ def test_c4_authorize_child_refuses_a_parent_whose_identity_became_unknown(
         authorize_child(policy, parent_dir, "a.bin", FsOp.DELETE, probe=fs)
 
 
-def test_g5_child_in_a_different_scope_than_the_parent_is_refused(fs: FakeFs):
+@pytest.mark.parametrize("reverse", [False, True], ids=["declared", "reversed"])
+def test_g5_child_in_a_different_scope_than_the_parent_is_refused(fs: FakeFs, reverse: bool):
     base = PROJECTS / "a"
     outer = Scope("outer", base, MatchMode.SUBTREE, Actor.STUDIO)
     inner = Scope("inner", base / "inner", MatchMode.SUBTREE, Actor.STUDIO)
-    nested = AccessPolicy(scopes=(inner, outer), deny=())  # the first matching scope wins
+    # the deepest scope wins (ADR-0012 c), whatever the list order
+    nested = AccessPolicy(scopes=(outer, inner) if reverse else (inner, outer), deny=())
     fs.add(base / "inner")
     parent = authorize(nested, base, FsOp.DELETE, probe=fs)
     assert parent.scope_name == "outer"
@@ -724,3 +737,84 @@ def test_c3_the_guard_denies_when_the_real_probe_cannot_stat_a_component(
     _lstat_raising(monkeypatch, folder, PermissionError(13, "denied"))
     with pytest.raises(AccessDenied, match="unknown"):
         authorize(pol, target, FsOp.WRITE)
+
+
+# --- B-40 / ADR-0012 d: refuse_multilink_read, inbox, version scopes, handoff and scratch -----------------
+
+_REFUSING_READ_TARGETS = [INBOX / "prompt.txt", *VERSION_FILES]
+
+
+@pytest.fixture(params=[False, True], ids=["declared", "reversed"])
+def both_orders(policy: AccessPolicy, request: pytest.FixtureRequest) -> AccessPolicy:
+    if request.param:
+        return AccessPolicy(scopes=tuple(reversed(policy.scopes)), deny=policy.deny)
+    return policy
+
+
+@pytest.mark.parametrize("path", _REFUSING_READ_TARGETS, ids=lambda p: str(p))
+def test_multi_link_read_is_refused_in_the_inbox_and_every_ltx_version_scope(
+    both_orders: AccessPolicy, fs: FakeFs, path: Path
+):
+    target = fs.add(path, links=2)
+    with pytest.raises(AccessDenied, match="multiple hard links"):
+        authorize(both_orders, target, FsOp.READ, probe=fs)
+
+
+@pytest.mark.parametrize("path", _REFUSING_READ_TARGETS, ids=lambda p: str(p))
+def test_single_link_read_in_the_inbox_and_version_scopes_is_issued_unflagged(
+    both_orders: AccessPolicy, fs: FakeFs, path: Path
+):
+    auth = authorize(both_orders, fs.add(path), FsOp.READ, probe=fs)
+    assert is_issued(auth) and auth.multi_link is False
+
+
+@pytest.mark.parametrize(
+    "scope_path", [MODELS / "m.gguf", LTX_MODELS / "w.safetensors", ASSETS / "o.png"]
+)
+def test_u16_multi_link_read_is_still_allowed_and_flagged_in_models_ltx_models_and_assets(
+    both_orders: AccessPolicy, fs: FakeFs, scope_path: Path
+):
+    auth = authorize(both_orders, fs.add(scope_path, links=3), FsOp.READ, probe=fs)
+    assert auth.multi_link is True
+
+
+@pytest.mark.parametrize("op", [FsOp.WRITE, FsOp.DELETE, FsOp.MOVE_SOURCE])
+def test_the_inbox_cannot_be_authorized_for_a_mutation(
+    both_orders: AccessPolicy, fs: FakeFs, op: FsOp
+):
+    with pytest.raises(AccessDenied, match="inbox"):
+        authorize(both_orders, fs.add(INBOX / "prompt.txt"), op, probe=fs)
+
+
+@pytest.mark.parametrize("path", [HANDOFF / "j" / "a1" / "prompt.txt", SCRATCH / "runs" / "x"])
+def test_multi_link_read_is_refused_in_handoff_and_scratch(
+    both_orders: AccessPolicy, fs: FakeFs, path: Path
+):
+    with pytest.raises(AccessDenied, match="multiple hard links"):
+        authorize(both_orders, fs.add(path, links=2), FsOp.READ, probe=fs)
+
+
+def test_a_reparse_point_in_the_inbox_is_refused(both_orders: AccessPolicy, fs: FakeFs):
+    fs.add(INBOX / "link")
+    fs.reparse.add(_key(INBOX / "link"))
+    with pytest.raises(AccessDenied, match="reparse"):
+        authorize(both_orders, INBOX / "link", FsOp.READ, probe=fs)
+
+
+def test_the_studio_runs_the_scratch_lifecycle_through_the_guard(
+    both_orders: AccessPolicy, fs: FakeFs
+):
+    attempt = fs.add(SCRATCH / "runs" / "j" / "a1")
+    fs.add(attempt / "temp.bin")
+    parent = authorize(both_orders, attempt, FsOp.DELETE, probe=fs)
+    assert parent.scope_name == "ltx_scratch"
+    child = authorize_child(both_orders, parent, "temp.bin", FsOp.DELETE, probe=fs)
+    assert child.scope_name == "ltx_scratch"
+    with pytest.raises(AccessDenied):  # narrowed: a move would also take the file out
+        authorize_child(both_orders, parent, "temp.bin", FsOp.MOVE_SOURCE, probe=fs)
+
+
+def test_the_studio_still_writes_and_deletes_in_the_handoff(both_orders: AccessPolicy, fs: FakeFs):
+    parent = authorize(both_orders, fs.add(HANDOFF / "j" / "a1"), FsOp.WRITE, probe=fs)
+    assert parent.scope_name == "ltx_handoff"
+    assert is_issued(authorize_child(both_orders, parent, "prompt.txt", FsOp.WRITE, probe=fs))

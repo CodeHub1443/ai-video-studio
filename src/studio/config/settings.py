@@ -20,6 +20,7 @@ set ``env``. Output namespaces are pinned in ``studio.config.namespaces`` and ar
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
@@ -36,7 +37,7 @@ from pydantic_settings import (
 )
 
 from studio.config.hardware import validate_profile_name
-from studio.config.namespaces import STUDIO_OUTPUTS_SUBDIR
+from studio.config.namespaces import INBOX_SUBDIR, STUDIO_OUTPUTS_SUBDIR
 from studio.config.paths import (
     PathValidationError,
     is_within,
@@ -145,6 +146,9 @@ class PathsConfig(_Section):
     cache_root: Path
     logs_root: Path
     data_root: Path  # holds studio.db (ADR-0004)
+    inbox_root: (
+        Path  # READ-ONLY operator inputs (ADR-0012 b); the studio never writes or deletes there
+    )
     models_root: Path  # shared model files (also read by ComfyUI via extra_model_paths.yaml)
     comfyui_root: Path
     comfyui_output_dir: Path
@@ -166,6 +170,7 @@ class PathsConfig(_Section):
             ("cache_root", "cache"),
             ("logs_root", "logs"),
             ("data_root", "data"),
+            ("inbox_root", INBOX_SUBDIR),
             ("models_root", "models"),
             ("comfyui_root", Path("comfyui") / "ComfyUI"),
         ):
@@ -232,6 +237,7 @@ class PathsConfig(_Section):
             **self.studio_roots,
             **self.external_roots,
             "comfyui_output_dir": self.comfyui_output_dir,
+            "inbox_root": self.inbox_root,
             "ltx_python": self.ltx_python,
         }
 
@@ -264,6 +270,21 @@ class PathsConfig(_Section):
             for b in enames[i + 1 :]:
                 if overlaps(external[a], external[b]):
                     problems.append(f"external roots must not overlap: {a} vs {b}")
+        # The operator inbox is a read-only scope of its own (ADR-0012 b): it may not overlap anything else.
+        inbox_others: dict[str, Path] = {
+            **owned,
+            **external,
+            "software_root": self.software_root,
+            "ltx_python": self.ltx_python,
+            "comfyui_output_dir": self.comfyui_output_dir,
+        }
+        for oname, other in inbox_others.items():
+            if overlaps(self.inbox_root, other):
+                problems.append(f"inbox_root must not overlap {oname}: {self.inbox_root}")
+        if same_path(self.inbox_root, self.workspace_root) or is_within(
+            self.workspace_root, self.inbox_root
+        ):
+            problems.append(f"inbox_root must not contain workspace_root: {self.inbox_root}")
         if not is_within(self.comfyui_output_dir, self.comfyui_root):
             problems.append("comfyui_output_dir must be inside comfyui_root")
         # ltx_python may live outside ltx_repo (another venv); it may never live in studio-managed
@@ -363,7 +384,104 @@ class RecoveryConfig(_Section):
     breaker: BreakerConfig = Field(default_factory=BreakerConfig)
 
 
+_NUMERIC_TEXT = re.compile(r"^\d+(\.\d+)?$")
+_INTEGER_TEXT = re.compile(r"[0-9]+")
+
+
+def _reject_bool_and_text(v: object) -> object:
+    """R-47: numbers only. A bool or a non-numeric string is refused. A plain decimal string is accepted
+    because an environment variable can only carry text; nan, inf and signs are refused by the field."""
+    if isinstance(v, bool):
+        raise ValueError("must be a number, not a boolean")
+    if isinstance(v, str) and not _NUMERIC_TEXT.match(v.strip()):
+        raise ValueError("must be a number")
+    return v
+
+
+class PersistenceConfig(_Section):
+    """Persistence settings (design 2.4). PROVISIONAL.
+
+    ``clock_step_tolerance_s``: how far the wall clock may fall behind the last recorded event time before
+    the append is refused (fail closed). Ruling R-41: base ``studio.toml`` (or constructor kwargs) only;
+    an environment variable or an overlay entry is a settings error.
+    """
+
+    clock_step_tolerance_s: float = Field(default=2.0, ge=0.0, le=10.0, allow_inf_nan=False)
+
+    @field_validator("clock_step_tolerance_s", mode="before")
+    @classmethod
+    def _number(cls, v: object) -> object:
+        if isinstance(v, str):
+            raise ValueError("must be a number (this setting cannot come from the environment)")
+        return _reject_bool_and_text(v)
+
+
+class CalibrationConfig(_Section):
+    """Calibration settings (design 5.3, 5.4). PROVISIONAL.
+
+    ``authorization_ttl_s``: seconds a human authorization stays valid (R-41: base file / kwargs only;
+    a strict integer). ``sample_interval_s``: NVML sampling period during a calibration run.
+    """
+
+    authorization_ttl_s: int = Field(default=900, strict=True, ge=60, le=3600)
+    sample_interval_s: float = Field(default=0.25, ge=0.05, le=2.0, allow_inf_nan=False)
+
+    @field_validator("authorization_ttl_s", mode="before")
+    @classmethod
+    def _not_a_bool(cls, v: object) -> object:
+        if isinstance(v, bool):
+            raise ValueError("must be an integer, not a boolean")
+        return v
+
+    @field_validator("sample_interval_s", mode="before")
+    @classmethod
+    def _number(cls, v: object) -> object:
+        return _reject_bool_and_text(v)
+
+
+class IngestConfig(_Section):
+    """Ingestion stability check (design 8 step 2). PROVISIONAL."""
+
+    stability_interval_s: float = Field(default=2.0, ge=0.1, le=60.0, allow_inf_nan=False)
+    stability_retry_limit: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("stability_interval_s", mode="before")
+    @classmethod
+    def _number(cls, v: object) -> object:
+        return _reject_bool_and_text(v)
+
+    @field_validator("stability_retry_limit", mode="before")
+    @classmethod
+    def _plain_integer(cls, v: object) -> object:
+        """An int, or a string of ASCII digits after strip (an environment variable carries only text).
+        Booleans, floats (``5.0`` too), signs and any other text are refused."""
+        if isinstance(v, bool):
+            raise ValueError("must be an integer, not a boolean")
+        if isinstance(v, str):
+            text = v.strip()
+            if not _INTEGER_TEXT.fullmatch(text):
+                raise ValueError("must be a plain integer (digits only)")
+            return int(text)
+        if isinstance(v, float):
+            raise ValueError("must be an integer, not a float")
+        return v
+
+
 _BREAKER_RULE = "recovery.breaker may be set only in the base studio.toml (ruling R-8)"
+_BASE_ONLY_RULE = (
+    "persistence.clock_step_tolerance_s and calibration.authorization_ttl_s may be set only in the "
+    "base studio.toml (ruling R-41)"
+)
+# R-41: exact upper-case environment names that carry a base-file-only setting (a whole-table JSON form
+# included). Other STUDIO_CALIBRATION__* / STUDIO_INGEST__* variables follow normal layering.
+_BASE_ONLY_ENV = frozenset(
+    {
+        "STUDIO_PERSISTENCE",
+        "STUDIO_PERSISTENCE__CLOCK_STEP_TOLERANCE_S",
+        "STUDIO_CALIBRATION",
+        "STUDIO_CALIBRATION__AUTHORIZATION_TTL_S",
+    }
+)
 
 
 def _refuse_breaker_in_environment() -> None:
@@ -379,14 +497,32 @@ def _refuse_breaker_in_environment() -> None:
         )
 
 
+def _refuse_base_only_in_environment() -> None:
+    """R-41: the two base-file-only safety settings cannot come from the environment. Names only."""
+    names = sorted(name for name in os.environ if name.upper() in _BASE_ONLY_ENV)
+    if names:
+        raise ValueError(
+            f"{_BASE_ONLY_RULE}, not by environment variables; remove: {', '.join(names)}"
+        )
+
+
 def _refuse_breaker_in_overlay(overlay: Path) -> None:
-    """R-8: a ``recovery`` table in the environment overlay file is an error (a missing file is fine)."""
+    """R-8 and R-41: refuse the breaker table, and the two base-file-only keys, in the environment
+    overlay file (a missing file is fine)."""
     try:
         text = overlay.read_text(encoding="utf-8")
     except FileNotFoundError:
         return
-    if "recovery" in tomllib.loads(text):
+    data = tomllib.loads(text)
+    if "recovery" in data:
         raise ValueError(f"{_BREAKER_RULE}, not in the overlay file {overlay.name}")
+    if (
+        "persistence" in data
+    ):  # its only key is base-only; a table would also replace the base table
+        raise ValueError(f"{_BASE_ONLY_RULE}, not in the overlay file {overlay.name}")
+    section = data.get("calibration")
+    if isinstance(section, dict) and "authorization_ttl_s" in section:
+        raise ValueError(f"{_BASE_ONLY_RULE}, not in the overlay file {overlay.name}")
 
 
 class _OverlayToml(TomlConfigSettingsSource):
@@ -411,7 +547,33 @@ class _OverlayToml(TomlConfigSettingsSource):
             )
         if self._overlay is not None:
             _refuse_breaker_in_overlay(self._overlay)
+            self._restore_base_ttl(data)
         return data
+
+    def _restore_base_ttl(self, data: dict[str, Any]) -> None:
+        """R-41: the files are merged shallowly, so an overlay ``[calibration]`` table replaces the base
+        table and would drop the base ``authorization_ttl_s``. Put the base file's value back (if it sets one).
+        No other key is merged."""
+        base = self._base_file()
+        if base is None:
+            return
+        try:
+            base_data = tomllib.loads(base.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        base_calibration = base_data.get("calibration")
+        if isinstance(base_calibration, dict) and "authorization_ttl_s" in base_calibration:
+            merged = data.setdefault("calibration", {})
+            if isinstance(merged, dict):
+                merged["authorization_ttl_s"] = base_calibration["authorization_ttl_s"]
+
+    def _base_file(self) -> Path | None:
+        files = self.toml_file_path
+        paths = files if isinstance(files, list) else [files]
+        for item in paths:
+            if isinstance(item, Path) and item != self._overlay:
+                return item
+        return None
 
 
 def _init_kwargs(source: PydanticBaseSettingsSource) -> Mapping[str, Any]:
@@ -445,6 +607,9 @@ class StudioSettings(BaseSettings):
     ltx: LtxConfig = Field(default_factory=LtxConfig)
     ffmpeg: FfmpegConfig = Field(default_factory=FfmpegConfig)
     recovery: RecoveryConfig = Field(default_factory=RecoveryConfig)
+    persistence: PersistenceConfig = Field(default_factory=PersistenceConfig)
+    calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
+    ingest: IngestConfig = Field(default_factory=IngestConfig)
 
     @field_validator("env", mode="before")
     @classmethod
@@ -496,6 +661,7 @@ class StudioSettings(BaseSettings):
             cfg = None  # installed package without STUDIO_CONFIG_DIR: built-in defaults only
         files = [] if cfg is None else [cfg / "studio.toml", cfg / f"studio.{env_name}.toml"]
         _refuse_breaker_in_environment()
+        _refuse_base_only_in_environment()
         toml = _OverlayToml(
             settings_cls, toml_file=files, overlay=files[1] if files else None
         )  # later file wins; missing files are skipped

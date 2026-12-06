@@ -5,3 +5,7 @@
 [comfyui]
 # Never the real ComfyUI port (8188). Nothing is expected to listen here; env=test must not connect anyway.
 port = 18188
+
+# paths.inbox_root derives from workspace_root (inside the sandbox) unless a test sets it inside
+# test_sandbox_root. persistence.clock_step_tolerance_s and calibration.authorization_ttl_s may NOT be set
+# in this file (ruling R-41); tests pass them as constructor kwargs.
