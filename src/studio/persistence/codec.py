@@ -198,6 +198,25 @@ def dump_json(value: Any) -> str:
     return canonical_json(value)
 
 
+def expect_list(value: Any, item: type, what: str) -> list[Any]:
+    """A decoded JSON array whose every element is exactly ``item``; anything else is refused, never coerced
+    (a string or an object would otherwise become a valid-looking tuple)."""
+    if not isinstance(value, list):
+        raise ValueError(f"{what}: expected a JSON array, found {type(value).__name__}")
+    for element in value:
+        if type(element) is not item:
+            raise ValueError(
+                f"{what}: expected {item.__name__} elements, found {type(element).__name__}"
+            )
+    return value
+
+
+def expect_object(value: Any, what: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what}: expected a JSON object, found {type(value).__name__}")
+    return value
+
+
 # ---------------------------------------------------------------- reading a row
 
 
@@ -302,6 +321,36 @@ class RowReader:
     def opt_json(self, column: str) -> Any:
         return None if self.raw(column) is None else self.json(column)
 
+    def json_list(self, column: str, item: type = str) -> list[Any]:
+        """A JSON array column whose elements are all ``item``; any other shape is corruption."""
+        value = self.json(column)
+        try:
+            return expect_list(value, item, column)
+        except ValueError as exc:
+            self.fail(column, str(exc))
+
+    def json_object(self, column: str) -> dict[str, Any]:
+        value = self.json(column)
+        try:
+            return expect_object(value, column)
+        except ValueError as exc:
+            self.fail(column, str(exc))
+
+    def opt_json_object(self, column: str) -> dict[str, Any] | None:
+        return None if self.raw(column) is None else self.json_object(column)
+
+    def same(self, column: str, rebuilt: Any) -> None:
+        """T-19: the stored text must equal the re-encoding of what was decoded from it. Content the decoder
+        does not understand (an unknown key) was dropped, so it shows up here as a difference."""
+        try:
+            text = dump_json(rebuilt)
+        except (ValueError, DomainError) as exc:
+            self.fail(column, f"cannot re-encode the decoded value: {exc}")
+        if text != self.text(column):
+            self.fail(
+                column, "the stored JSON differs from its re-encoding (unknown or altered content)"
+            )
+
     def seed(self, column: str) -> int:
         try:
             return decode_seed(self.text(column))
@@ -357,7 +406,7 @@ def creative_from_obj(obj: Mapping[str, Any]) -> CreativeSpec:
                 sha256=r["sha256"],
                 index=r["index"],
             )
-            for r in obj["references"]
+            for r in expect_list(obj["references"], dict, "references")
         ),
         parameters=obj["parameters"],
     )
@@ -467,7 +516,7 @@ def _rights_obj(r: RightsInfo) -> dict[str, Any]:
 def _rights_from_obj(o: Mapping[str, Any]) -> RightsInfo:
     values = dict(o)
     values["commercial_use"] = CommercialUse(values["commercial_use"])
-    values["restrictions"] = tuple(values["restrictions"])
+    values["restrictions"] = tuple(expect_list(values["restrictions"], str, "restrictions"))
     return RightsInfo(**values)
 
 
@@ -535,12 +584,14 @@ def encode_shot(s: Shot) -> dict[str, Any]:
 def decode_shot(row: Any) -> Shot:
     r = RowReader("shots", "shot_id", row)
     state = r.enum("state", ShotState)
-    creative_obj = r.json("creative_json")
-    execution_obj = r.json("execution_json")
+    creative_obj = r.json_object("creative_json")
+    execution_obj = r.json_object("execution_json")
     with r.guard("creative_json"):
         creative = creative_from_obj(creative_obj)
+    r.same("creative_json", creative_to_obj(creative))
     with r.guard("execution_json"):
         execution = ExecutionSpec(parameters=execution_obj)
+    r.same("execution_json", execution.parameters)
     with r.guard():
         return Shot(
             shot_id=r.ident("shot_id", ShotId),
@@ -584,8 +635,8 @@ def decode_take(row: Any) -> Take:
     identity = r.fp("identity_hash", FingerprintKind.CREATIVE_IDENTITY)
     task = r.fp("task_fingerprint", FingerprintKind.TASK_FINGERPRINT)
     seed = r.seed("seed")
-    adapted = r.json("adapted_keys_json")
-    outputs = r.json("output_version_ids_json")
+    adapted = r.json_list("adapted_keys_json", str)
+    outputs = r.json_list("output_version_ids_json", str)
     exact = r.opt_flag("exact")
     with r.guard():
         return Take(
@@ -626,18 +677,18 @@ def encode_fingerprint_inputs(
     )
 
 
+def _failure_obj(f: JobFailure) -> dict[str, Any]:
+    return {
+        "error_class": f.error_class.value,
+        "detail": f.detail,
+        "refusal": None if f.refusal is None else f.refusal.value,
+    }
+
+
 def encode_job(j: Job, fingerprint_inputs_json: str | None = None) -> dict[str, Any]:
     ident = None if j.identity_hash is None else encode_fp(j.identity_hash)
     task = None if j.task_fingerprint is None else encode_fp(j.task_fingerprint)
-    failure = None
-    if j.failure is not None:
-        failure = dump_json(
-            {
-                "error_class": j.failure.error_class.value,
-                "detail": j.failure.detail,
-                "refusal": None if j.failure.refusal is None else j.failure.refusal.value,
-            }
-        )
+    failure = None if j.failure is None else dump_json(_failure_obj(j.failure))
     return {
         "job_id": j.job_id,
         "project_id": j.project_id,
@@ -660,11 +711,12 @@ def decode_job(row: Any) -> Job:
     state = r.enum("state", JobState)
     identity = r.opt_fp("identity_hash", FingerprintKind.CREATIVE_IDENTITY)
     task_fp = r.opt_fp("task_fingerprint", FingerprintKind.TASK_FINGERPRINT)
-    task_obj = r.json("task_json")
-    policy_obj = r.json("recovery_policy_json")
-    failure_obj = r.opt_json("failure_json")
+    task_obj = r.json_object("task_json")
+    policy_obj = r.json_object("recovery_policy_json")
+    failure_obj = r.opt_json_object("failure_json")
     with r.guard("task_json"):
         task = _task_from_obj(task_obj)
+    r.same("task_json", _task_obj(task))
     with r.guard("recovery_policy_json"):
         policy = RecoveryPolicySnapshot(
             source=policy_obj["source"],
@@ -672,6 +724,7 @@ def decode_job(row: Any) -> Job:
             max_resumes=policy_obj["max_resumes"],
             max_resume_depth=policy_obj["max_resume_depth"],
         )
+    r.same("recovery_policy_json", policy.payload())
     stored_digest = r.text("recovery_policy_digest")
     if policy.digest.key != stored_digest:
         r.fail(
@@ -687,6 +740,7 @@ def decode_job(row: Any) -> Job:
                 detail=failure_obj["detail"],
                 refusal=None if refusal is None else AdmissionRefusal(refusal),
             )
+        r.same("failure_json", _failure_obj(failure))
     with r.guard():
         job = Job(
             job_id=r.ident("job_id", JobId),
@@ -699,7 +753,7 @@ def decode_job(row: Any) -> Job:
             recovery_policy=policy,
             failure=failure,
         )
-    inputs = r.opt_json("fingerprint_inputs_json")
+    inputs = r.opt_json_object("fingerprint_inputs_json")
     if inputs is not None:
         _check_job_fingerprints(r, job, inputs)
     return job
@@ -707,12 +761,20 @@ def decode_job(row: Any) -> Job:
 
 def _check_job_fingerprints(r: RowReader, job: Job, inputs: Mapping[str, Any]) -> None:
     """Design 2.3: stored fingerprints are re-checked wherever their inputs are stored."""
+    with r.guard("fingerprint_inputs_json"):
+        reserved = tuple(
+            expect_list(inputs["execution_only_reserved"], str, "execution_only_reserved")
+        )
+        models = [ModelComponent(**m) for m in expect_list(inputs["models"], dict, "models")]
+        engine = EngineComponent(**expect_object(inputs["engine"], "engine"))
+        template_sha256 = inputs["template_sha256"]
+    r.same(
+        "fingerprint_inputs_json",
+        json.loads(encode_fingerprint_inputs(reserved, models, template_sha256, engine)),
+    )
     if job.identity_hash is None or job.task_fingerprint is None:
         return
     with r.guard("fingerprint_inputs_json"):
-        reserved = tuple(inputs["execution_only_reserved"])
-        models = [ModelComponent(**m) for m in inputs["models"]]
-        engine = EngineComponent(**inputs["engine"])
         identity = job.task.identity_fingerprint(execution_only_reserved=reserved)
         task = job.task.task_fingerprint(
             models=models,
@@ -839,15 +901,18 @@ def decode_version(row: Any, size_bytes: int) -> tuple[str, AssetVersion]:
     """The version and its project id; ``size_bytes`` comes from the ``objects`` row (OQ-8)."""
     r = RowReader("asset_versions", "version_id", row)
     state = r.enum("state", AssetState)
-    metadata_obj = r.json("metadata_json")
-    provenance_obj = r.json("provenance_json")
-    rights_obj = r.json("rights_json")
+    metadata_obj = r.json_object("metadata_json")
+    provenance_obj = r.json_object("provenance_json")
+    rights_obj = r.json_object("rights_json")
     with r.guard("metadata_json"):
         metadata = MediaMetadata(**metadata_obj)
+    r.same("metadata_json", _metadata_obj(metadata))
     with r.guard("provenance_json"):
         provenance = _provenance_from_obj(provenance_obj)
+    r.same("provenance_json", _provenance_obj(provenance))
     with r.guard("rights_json"):
         rights = _rights_from_obj(rights_obj)
+    r.same("rights_json", _rights_obj(rights))
     with r.guard():
         version = AssetVersion(
             version_id=r.ident("version_id", VersionId),
@@ -912,9 +977,10 @@ def decode_approval(row: Any) -> tuple[str, Approval]:
     purpose = r.enum("purpose", ApprovalPurpose)
     state = r.enum("state", ApprovalState)
     authority = r.enum("authority", ApprovalAuthority)
-    codes = r.json("stale_codes_json")
+    codes = r.json_list("stale_codes_json", str)
     with r.guard("stale_codes_json"):
         stale_codes = tuple(ChangeKind(c) for c in codes)
+    r.same("stale_codes_json", [c.value for c in stale_codes])
     with r.guard():
         approval = Approval(
             approval_id=r.ident("approval_id", ApprovalId),
@@ -958,9 +1024,10 @@ def decode_slot(row: Any) -> Slot:
     media = r.enum("media_type", MediaType)
     cardinality = r.enum("cardinality", Cardinality)
     state = r.enum("state", SlotState)
-    constraints_obj = r.json("constraints_json")
+    constraints_obj = r.json_object("constraints_json")
     with r.guard("constraints_json"):
         constraints = _constraints_from_obj(constraints_obj)
+    r.same("constraints_json", _constraints_obj(constraints))
     with r.guard():
         return Slot(
             slot_id=r.ident("slot_id", SlotId),
@@ -1120,7 +1187,7 @@ def decode_engine_run(row: Any) -> EngineRun:
     r = RowReader("engine_runs", "run_id", row)
     holder = r.enum("holder_kind", HolderKind)
     phase = r.enum("phase", EnginePhase)
-    names = r.json("env_names_json")
+    names = r.json_list("env_names_json", str)
     with r.guard():
         return EngineRun(
             run_id=r.text("run_id"),

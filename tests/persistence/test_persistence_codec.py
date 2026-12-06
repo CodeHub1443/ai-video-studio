@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
@@ -404,3 +405,203 @@ def test_a_version_whose_project_differs_from_its_asset_is_corruption(db: Databa
         repos.get_version(tx, "V1")
     assert caught.value.column == "project_id"
     assert timedelta(0) == timedelta()
+
+
+# ---------------------------------------------------------------- F-1: typed JSON readers, F-2: re-encoding
+
+
+def _stored_obj(db: Database, table: str, column: str, key_column: str, key: str) -> Any:
+    with db.read() as tx:
+        text = tx.conn.exec_driver_sql(
+            f"SELECT {column} FROM {table} WHERE {key_column} = ?", (key,)
+        ).scalar_one()
+    return json.loads(text)
+
+
+def _rewrite(db: Database, table: str, column: str, key_column: str, key: str, obj: Any) -> None:
+    table_obj = schema.metadata.tables[table]
+    _corrupt(
+        db,
+        update(table_obj)
+        .where(table_obj.c[key_column] == key)
+        .values({column: codec.dump_json(obj)}),
+    )
+
+
+def _engine_run() -> EngineRun:
+    return EngineRun(
+        run_id="ER1",
+        engine_id="ltx_streaming",
+        holder_kind=HolderKind.ATTEMPT,
+        holder_id="AT1",
+        run_tag="studio-AT1/a1_",
+        created_at=T0,
+        phase_at=T0,
+        env_names=("PATH",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "key_column", "key", "bad", "getter"),
+    [
+        ("takes", "adapted_keys_json", "take_id", "TK1", "{}", "take"),
+        ("takes", "adapted_keys_json", "take_id", "TK1", '"ab"', "take"),
+        ("takes", "adapted_keys_json", "take_id", "TK1", "[1]", "take"),
+        ("takes", "output_version_ids_json", "take_id", "TK1", '"V1"', "take"),
+        ("takes", "output_version_ids_json", "take_id", "TK1", "{}", "take"),
+        ("takes", "output_version_ids_json", "take_id", "TK1", "[7]", "take"),
+        ("engine_runs", "env_names_json", "run_id", "ER1", '"PATH"', "run"),
+        ("engine_runs", "env_names_json", "run_id", "ER1", "{}", "run"),
+        ("engine_runs", "env_names_json", "run_id", "ER1", "[null]", "run"),
+        ("approvals", "stale_codes_json", "approval_id", "AP1", '"x"', "approval"),
+        ("approvals", "stale_codes_json", "approval_id", "AP1", "{}", "approval"),
+        ("jobs", "task_json", "job_id", "J1", "[]", "job"),
+        ("jobs", "recovery_policy_json", "job_id", "J1", '"x"', "job"),
+        ("shots", "creative_json", "shot_id", "SH1", '"x"', "shot"),
+        ("slots", "constraints_json", "slot_id", "SL1", "[]", "slot"),
+    ],
+)
+def test_json_columns_of_the_wrong_shape_are_corruption_not_coerced(
+    db: Database, table, column, key_column, key, bad, getter
+):
+    sc = scenario()
+    with db.write() as tx:
+        builders.insert_scenario(tx, sc)
+        repos.insert_engine_run(tx, _engine_run())
+    approval_id = sc.review.approval_id
+    key = approval_id if key == "AP1" else key
+    _corrupt(
+        db,
+        update(schema.metadata.tables[table])
+        .where(schema.metadata.tables[table].c[key_column] == key)
+        .values({column: bad}),
+    )
+    getters = {
+        "take": lambda tx: repos.get_take(tx, "TK1"),
+        "run": lambda tx: repos.get_engine_run(tx, "ER1"),
+        "approval": lambda tx: repos.get_approval(tx, approval_id),
+        "job": lambda tx: repos.get_job(tx, "J1"),
+        "shot": lambda tx: repos.get_shot(tx, "SH1"),
+        "slot": lambda tx: repos.get_slot(tx, "SL1"),
+    }
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        getters[getter](tx)
+    assert caught.value.table == table and caught.value.column == column
+
+
+def test_a_producing_take_does_not_accept_an_object_for_its_output_ids(db: Database):
+    """The reviewer's case: an APPROVED take is refused by the domain, a PRODUCING one only by the codec."""
+    sc = scenario()
+    take = builders.planned_take()
+    with db.write() as tx:
+        builders.insert_scenario(tx, sc)
+        repos.insert_take(tx, take)
+    _corrupt(
+        db,
+        update(schema.takes)
+        .where(schema.takes.c.take_id == take.take_id)
+        .values(output_version_ids_json="{}"),
+    )
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        repos.get_take(tx, take.take_id)
+    assert caught.value.column == "output_version_ids_json"
+
+
+def test_nested_lists_are_checked_too(db: Database):
+    sc = scenario()
+    with db.write() as tx:
+        builders.insert_scenario(tx, sc)
+    rights = _stored_obj(db, "asset_versions", "rights_json", "version_id", "V1")
+    rights["restrictions"] = "ab"
+    _rewrite(db, "asset_versions", "rights_json", "version_id", "V1", rights)
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        repos.get_version(tx, "V1")
+    assert caught.value.column == "rights_json"
+    shot = _stored_obj(db, "shots", "creative_json", "shot_id", "SH1")
+    shot["references"] = {"role": "x"}
+    _rewrite(db, "shots", "creative_json", "shot_id", "SH1", shot)
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        repos.get_shot(tx, "SH1")
+    assert caught.value.column == "creative_json"
+
+
+def test_breaker_attempt_ids_must_be_an_array_of_strings(db: Database):
+    from tests.fakes.clock import FakeIds
+
+    from studio.persistence.events import breaker_event_from
+    from studio.persistence.records import Event
+    from studio.persistence.vocab import EventKind, EventSubject
+
+    def event(payload: dict[str, Any]) -> Event:
+        return Event(
+            seq=1,
+            event_id=FakeIds().new_id(),
+            at=T0,
+            kind=EventKind.BREAKER_TRIPPED,
+            subject_kind=EventSubject.BREAKER,
+            subject_id="b",
+            boot_id=None,
+            actor="supervisor",
+            payload=payload,
+        )
+
+    base: dict[str, Any] = {
+        "by_name": None,
+        "binding_id": "b",
+        "attempt_ids": ["a", "b", "c"],
+        "k": 3,
+        "window_s": 600,
+    }
+    for bad in ("abc", {"a": 1}, [1, 2, 3]):
+        with pytest.raises(PersistenceCorruption) as caught:
+            breaker_event_from(event({**base, "attempt_ids": bad}))
+        assert caught.value.column == "payload_json"
+    with pytest.raises(PersistenceCorruption):
+        breaker_event_from(event({**base, "unknown": 1}))
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        ("jobs", "recovery_policy_json", "job_id", "J1", None),
+        ("jobs", "task_json", "job_id", "J1", "creative"),
+        ("shots", "creative_json", "shot_id", "SH1", None),
+    ],
+)
+def test_an_unknown_key_in_a_stored_object_is_corruption_not_dropped(db: Database, where):
+    table, column, key_column, key, nested = where
+    with db.write() as tx:
+        builders.insert_scenario(tx, scenario())
+    obj = _stored_obj(db, table, column, key_column, key)
+    target = obj if nested is None else obj[nested]
+    target["from_a_newer_writer"] = 1
+    _rewrite(db, table, column, key_column, key, obj)
+    getter = repos.get_job if table == "jobs" else repos.get_shot
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        getter(tx, key)
+    assert (caught.value.table, caught.value.key, caught.value.column) == (table, key, column)
+    assert "re-encoding" in caught.value.detail
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "key_column", "key", "getter"),
+    [
+        ("asset_versions", "metadata_json", "version_id", "V1", repos.get_version),
+        ("asset_versions", "provenance_json", "version_id", "V1", repos.get_version),
+        ("asset_versions", "rights_json", "version_id", "V1", repos.get_version),
+        ("slots", "constraints_json", "slot_id", "SL1", repos.get_slot),
+        ("jobs", "fingerprint_inputs_json", "job_id", "J1", repos.get_job),
+    ],
+)
+def test_an_unknown_key_in_every_other_object_column_is_corruption(
+    db: Database, table, column, key_column, key, getter
+):
+    sc = scenario()
+    with db.write() as tx:
+        builders.insert_scenario(tx, sc)
+    obj = _stored_obj(db, table, column, key_column, key)
+    obj["from_a_newer_writer"] = 1
+    _rewrite(db, table, column, key_column, key, obj)
+    with db.read() as tx, pytest.raises(PersistenceCorruption) as caught:
+        getter(tx, key)
+    assert caught.value.table == table and caught.value.column == column

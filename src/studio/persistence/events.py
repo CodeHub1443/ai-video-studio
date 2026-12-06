@@ -29,6 +29,7 @@ from studio.persistence.codec import (
     decode_event,
     dump_json,
     encode_dt,
+    expect_list,
 )
 from studio.persistence.db import Tx
 from studio.persistence.records import Event
@@ -157,11 +158,16 @@ def append_breaker_event(
     return breaker_event_from(stored)
 
 
+_BREAKER_PAYLOAD_KEYS = {"by_name", "binding_id", "attempt_ids", "k", "window_s"}
+
+
 def breaker_event_from(event: Event) -> BreakerEvent:
     """Build the ``BreakerEvent`` from a stored row, so that the domain constructor validates it."""
     kind = BreakerEventKind(event.kind.value.removeprefix("breaker."))
     p: Any = event.payload
     try:
+        if not isinstance(p, dict) or set(p) != _BREAKER_PAYLOAD_KEYS:
+            raise ValueError("the breaker payload does not have exactly the known keys")
         return BreakerEvent(
             event_id=BreakerEventId(event.event_id),
             kind=kind,
@@ -169,7 +175,9 @@ def breaker_event_from(event: Event) -> BreakerEvent:
             at=event.at,
             by_name=p["by_name"],
             binding_id=p["binding_id"],
-            attempt_ids=tuple(AttemptId(a) for a in p["attempt_ids"]),
+            attempt_ids=tuple(
+                AttemptId(a) for a in expect_list(p["attempt_ids"], str, "attempt_ids")
+            ),
             k=p["k"],
             window_s=p["window_s"],
         )
