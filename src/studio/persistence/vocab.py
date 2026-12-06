@@ -1,0 +1,125 @@
+"""Persistence-local vocabulary (design sections 2.2, 2.4, 5.2, 6, 7.4). Standard library only.
+
+These enums are stored as ``.value`` TEXT with a CHECK generated from the enum (design section 2.2). Domain
+enums stay in ``studio.domain``; only the values that no domain entity owns are defined here.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class HolderKind(StrEnum):
+    """Who holds a GPU lease or owns an engine run (``gpu_leases``, ``engine_runs``)."""
+
+    ATTEMPT = "attempt"
+    CALIBRATION = "calibration"
+
+
+class EnginePhase(StrEnum):
+    LAUNCHING = "launching"
+    SPAWNED = "spawned"
+    ENDED = "ended"
+    LAUNCH_FAILED = "launch_failed"
+
+
+# The phase edges of design section 7.5: Tx1 writes ``launching``; Tx2 moves it to ``spawned``; a launch failure
+# moves it to ``launch_failed``; an engine that ran ends in ``ended``.
+ENGINE_PHASE_EDGES: dict[EnginePhase, frozenset[EnginePhase]] = {
+    EnginePhase.LAUNCHING: frozenset({EnginePhase.SPAWNED, EnginePhase.LAUNCH_FAILED}),
+    EnginePhase.SPAWNED: frozenset({EnginePhase.ENDED}),
+    EnginePhase.ENDED: frozenset(),
+    EnginePhase.LAUNCH_FAILED: frozenset(),
+}
+
+
+class VersionSource(StrEnum):
+    DOCTOR = "doctor"
+    SUPERVISOR = "supervisor"
+
+
+class CalibrationState(StrEnum):
+    """States of a ``CalibrationRun`` (design section 5.2). The edge table is ``CALIBRATION_EDGES``."""
+
+    PLANNED = "planned"
+    AUTHORIZED = "authorized"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    ABORTED = "aborted"
+    FAILED = "failed"
+    EXPIRED = "expired"
+
+
+# Every edge of the calibration state table (design section 5.2). EXPIRED, FAILED, ABORTED and COMPLETED are
+# terminal. ``update_calibration_run`` refuses any edge that is not listed here.
+CALIBRATION_EDGES: dict[CalibrationState, frozenset[CalibrationState]] = {
+    CalibrationState.PLANNED: frozenset({CalibrationState.AUTHORIZED, CalibrationState.EXPIRED}),
+    CalibrationState.AUTHORIZED: frozenset(
+        {CalibrationState.RUNNING, CalibrationState.EXPIRED, CalibrationState.FAILED}
+    ),
+    CalibrationState.RUNNING: frozenset(
+        {CalibrationState.COMPLETED, CalibrationState.ABORTED, CalibrationState.FAILED}
+    ),
+    CalibrationState.COMPLETED: frozenset(),
+    CalibrationState.ABORTED: frozenset(),
+    CalibrationState.FAILED: frozenset(),
+    CalibrationState.EXPIRED: frozenset(),
+}
+
+
+class StopTargetKind(StrEnum):
+    JOB = "job"
+    CALIBRATION = "calibration"
+
+
+class StopKind(StrEnum):
+    STOP = "stop"
+    CANCEL = "cancel"
+
+
+class AttemptOutputKind(StrEnum):
+    OUTPUT = "output"
+    ARTIFACT = "artifact"
+
+
+class SamplePhase(StrEnum):
+    BASELINE = "baseline"
+    RUN = "run"
+    RETURN = "return"
+
+
+class EventSubject(StrEnum):
+    PROJECT = "project"
+    SHOT = "shot"
+    TAKE = "take"
+    JOB = "job"
+    ATTEMPT = "attempt"
+    APPROVAL = "approval"
+    SLOT_BINDING = "slot_binding"
+    ASSET_VERSION = "asset_version"
+    CALIBRATION_RUN = "calibration_run"
+    BREAKER = "breaker"
+
+
+class EventKind(StrEnum):
+    """``<subject>.transition`` for every state move (creation is a move from nothing) and the three breaker
+    kinds that ``BreakerEventKind`` names (design section 2.4)."""
+
+    PROJECT_TRANSITION = "project.transition"
+    SHOT_TRANSITION = "shot.transition"
+    TAKE_TRANSITION = "take.transition"
+    JOB_TRANSITION = "job.transition"
+    ATTEMPT_TRANSITION = "attempt.transition"
+    APPROVAL_TRANSITION = "approval.transition"
+    SLOT_BINDING_TRANSITION = "slot_binding.transition"
+    ASSET_VERSION_TRANSITION = "asset_version.transition"
+    CALIBRATION_RUN_TRANSITION = "calibration_run.transition"
+    BREAKER_TRIPPED = "breaker.tripped"
+    BREAKER_RESET = "breaker.reset"
+    BREAKER_QUARANTINE_LIFTED = "breaker.quarantine_lifted"
+
+
+class StartupReason(StrEnum):
+    """The reason recorded for calibration runs marked at startup (design sections 2.5 and 5.2)."""
+
+    STUDIO_RESTART = "studio_restart"
