@@ -155,7 +155,15 @@ narrows the window but cannot close it. The file layer MUST:
 5. write via a temporary name in the same scope and finish with an atomic replace (ADR-0006), never
    modifying a published file in place;
 6. treat any unexpected condition as failure.
-Steps 1 and 3-6 are a design, unimplemented and unverified (ADR-0008 U-11); only `revalidate` exists.
+**STATUS (B-44, slice S2b):** steps 1 and 3-6 are implemented in `studio.config.handles` (ctypes over `kernel32` and
+`ntdll`; no path-based fallback) and pinned by Windows-only tests in `tests/config/test_handles.py`, run on a
+`tmp_path` volume and on `E:`. Verified on this machine: no-follow directory open with a final-path check,
+`NtCreateFile` relative open and create with `RootDirectory`, `FileIdInfo`, a `FILE_SHARE_READ`-only reopen with a
+distinct sharing-violation error, rename with `ReplaceIfExists = FALSE` and `RootDirectory` (a name clash is a
+distinct error), `FileDispositionInfo` delete on close, and `FileBasicInfo` read-only. Deviation PD-1: the rename uses
+`NtSetInformationFile(FileRenameInformation)` on the same handle, because kernel32 `FileRenameInfo` returns error 87
+when `RootDirectory` is set (ruling R-56). Still open: the primitives are not yet used by any caller (S5, S7, S10), and
+ADR-0008 U-11 is unchanged.
 `os.path.realpath`, `lstat` and `stat` are the only APIs the guard uses, and only for inspection.
 
 ## 5. Path-segment hardening (`studio.config.paths`)
