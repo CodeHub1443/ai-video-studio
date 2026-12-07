@@ -1,7 +1,9 @@
 """M0.4 persistence core: every table of design section 2.2 (brief B-39, slice S1).
 This is the ONLY M0.4 revision (design section 2.1). The DDL below is frozen text, generated once from
 ``studio.persistence.schema``; a test compares the migrated database with ``create_all`` of that module.
-A later schema change gets its own sequential revision and never edits this one.
+Ruling R-63 (brief B-47): no real studio database existed yet, so the new event kinds and subjects were edited
+into this revision in place. From S13 on, which creates the first database, a schema change gets its own
+sequential revision and never edits this one.
 """
 
 from __future__ import annotations
@@ -223,8 +225,8 @@ CREATE TABLE events (
 	boot_id TEXT,
 	actor TEXT NOT NULL,
 	payload_json TEXT NOT NULL,
-	CONSTRAINT ck_events_kind_enum CHECK (kind IN ('project.transition', 'shot.transition', 'take.transition', 'job.transition', 'attempt.transition', 'approval.transition', 'slot_binding.transition', 'asset_version.transition', 'calibration_run.transition', 'breaker.tripped', 'breaker.reset', 'breaker.quarantine_lifted')),
-	CONSTRAINT ck_events_subject_kind_enum CHECK (subject_kind IN ('project', 'shot', 'take', 'job', 'attempt', 'approval', 'slot_binding', 'asset_version', 'calibration_run', 'breaker')),
+	CONSTRAINT ck_events_kind_enum CHECK (kind IN ('project.transition', 'shot.transition', 'take.transition', 'job.transition', 'attempt.transition', 'approval.transition', 'slot_binding.transition', 'asset_version.transition', 'calibration_run.transition', 'breaker.tripped', 'breaker.reset', 'breaker.quarantine_lifted', 'gpu_lease.acquired', 'gpu_lease.released', 'gpu.fault_cleared', 'engine_run.transition', 'ingest.quarantined')),
+	CONSTRAINT ck_events_subject_kind_enum CHECK (subject_kind IN ('project', 'shot', 'take', 'job', 'attempt', 'approval', 'slot_binding', 'asset_version', 'calibration_run', 'breaker', 'gpu_lease', 'gpu', 'engine_run')),
 	CONSTRAINT uq_events_event_id UNIQUE (event_id),
 	CONSTRAINT fk_events_boot_id FOREIGN KEY(boot_id) REFERENCES boots (boot_id)
 )

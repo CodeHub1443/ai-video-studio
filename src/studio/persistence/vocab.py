@@ -99,11 +99,23 @@ class EventSubject(StrEnum):
     ASSET_VERSION = "asset_version"
     CALIBRATION_RUN = "calibration_run"
     BREAKER = "breaker"
+    GPU_LEASE = "gpu_lease"  # design section 6
+    GPU = "gpu"  # design section 6; the subject id is the GPU index
+    ENGINE_RUN = "engine_run"  # design section 7.5
 
 
 class EventKind(StrEnum):
-    """``<subject>.transition`` for every state move (creation is a move from nothing) and the three breaker
-    kinds that ``BreakerEventKind`` names (design section 2.4)."""
+    """``<subject>.transition`` for every state move (creation is a move from nothing), the three breaker
+    kinds that ``BreakerEventKind`` names (design section 2.4), and the facts below that are not state moves
+    of a stored entity.
+
+    * ``gpu_lease.acquired`` / ``gpu_lease.released`` (design section 6): a lease taken, and a lease closed
+      with a ``ReleaseReason`` in the payload.
+    * ``gpu.fault_cleared`` (design section 6): the operator cleared a GPU fault (FAULT -> UNKNOWN); the
+      payload names who.
+    * ``engine_run.transition`` (design section 7.5): launching, spawned, ended, launch_failed.
+    * ``ingest.quarantined`` (design section 8 step 5): subject ``attempt``.
+    """
 
     PROJECT_TRANSITION = "project.transition"
     SHOT_TRANSITION = "shot.transition"
@@ -117,6 +129,20 @@ class EventKind(StrEnum):
     BREAKER_TRIPPED = "breaker.tripped"
     BREAKER_RESET = "breaker.reset"
     BREAKER_QUARANTINE_LIFTED = "breaker.quarantine_lifted"
+    GPU_LEASE_ACQUIRED = "gpu_lease.acquired"
+    GPU_LEASE_RELEASED = "gpu_lease.released"
+    GPU_FAULT_CLEARED = "gpu.fault_cleared"
+    ENGINE_RUN_TRANSITION = "engine_run.transition"
+    INGEST_QUARANTINED = "ingest.quarantined"
+
+
+class ReleaseReason(StrEnum):
+    """Why a GPU lease was closed (design section 6)."""
+
+    NORMAL = "normal"
+    RETURN_FAULT = "return_fault"
+    RETURN_UNVERIFIED = "return_unverified"
+    STALE_BOOT = "stale_boot"
 
 
 class StartupReason(StrEnum):
