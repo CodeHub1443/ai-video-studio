@@ -428,8 +428,8 @@ def validate_registry(reg: Registry) -> list[RegistryIssue]:
         ):
             if lo is not None and hi is not None and lo > hi:
                 err("constraint_range", b.id, f"min_{label} > max_{label}")
-        if b.template is not None:
-            warn("template_unresolved", b.id, "workflow template is unresolved until M2.1")
+        if b.template is not None and b.template.status == "unresolved":
+            warn("template_unresolved", b.id, "workflow template is unresolved")
 
     for e in reg.engines.values():
         if len(set(e.operations)) != len(e.operations):

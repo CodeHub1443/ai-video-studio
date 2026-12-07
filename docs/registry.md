@@ -116,10 +116,19 @@ recursively), and `determinism_execution_only`: `determinism: bitwise` together 
 
 All errors are collected into one `RegistryError`; without errors the warnings are in `Registry.warnings`.
 
-## Templates (deferred to M2.1)
-Workflow-template resolution is not implemented. A binding may carry only
-`template: {status: unresolved, hint: ...}`; no path or hash is accepted, so the registry holds no path that
-looks real but points at nothing. M2.1 adds the resolved form.
+## Templates
+A binding's `template` has one of two forms.
+
+- **Unresolved:** `{status: unresolved, hint: ...}`. No path or hash is accepted, so the registry holds no path
+  that looks real but points at nothing.
+- **Resolved** (minimal form, ADR-0012 g): `path` (repository-relative, under `workflows/`, ending `.api.json`),
+  `sha256`, `patch` and `output`. `patch` maps exactly the roles `prompt`, `seed` and `save_prefix` to
+  `{node, input}`; these are the only inputs the studio may change. `output` is the template's fixed pixel size,
+  and the binding's min/max width and height must equal it (`Constraints.size_violations` checks a task).
+
+`load_registry` checks the declaration only. `studio.registry.templates.check_templates(registry, repo_root)`
+reads each resolved template and checks its digest, its API format and every patch target. The digest is the
+task fingerprint's `template_sha256`. Parameterised templates and template management stay in M2.1.
 
 ## Minimal example (binding)
 ```yaml
