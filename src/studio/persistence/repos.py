@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import Table, insert, select, update
 
 from studio.domain.assets import Asset, AssetVersion, LineageEdge, ObjectRef
+from studio.domain.ids import check_id, check_sha256, check_text
 from studio.domain.production import Project, Scene, Shot, Take
 from studio.domain.slots import Slot, SlotBinding
 from studio.domain.states import ALL_TABLES, RESOLVED_REQUIRED_JOB_STATES, AttemptState, JobState
@@ -28,13 +29,14 @@ from studio.domain.workflow import Approval, Attempt, Job, check_job_transition
 from studio.persistence import codec, schema
 from studio.persistence.codec import PersistenceCorruption
 from studio.persistence.db import Tx
-from studio.persistence.events import append_transition
+from studio.persistence.events import append_event, append_transition
 from studio.persistence.records import (
     Boot,
     CalibrationRun,
     CalibrationSample,
     EngineRun,
     EngineVersionObservation,
+    Event,
     GpuLease,
     ModelDigest,
     StopRequest,
@@ -44,8 +46,10 @@ from studio.persistence.vocab import (
     ENGINE_PHASE_EDGES,
     AttemptOutputKind,
     CalibrationState,
+    EventKind,
     EventSubject,
     HolderKind,
+    ReleaseReason,
 )
 
 
@@ -911,8 +915,59 @@ def mark_boot_done(tx: Tx, boot_id: str) -> None:
 
 
 def insert_lease(tx: Tx, lease: GpuLease) -> None:
-    """Acquire: the partial UNIQUE index lets the database itself forbid a second active lease per GPU."""
+    """Acquire: the partial UNIQUE index lets the database itself forbid a second active lease per GPU. Appends
+    ``gpu_lease.acquired`` in the same transaction."""
     _insert(tx, schema.gpu_leases, codec.encode_lease(lease))
+    append_lease_acquired(tx, lease)
+
+
+def _append_lease_event(
+    tx: Tx, kind: EventKind, lease: GpuLease, details: Mapping[str, Any]
+) -> Event:
+    return append_event(
+        tx,
+        kind=kind,
+        subject_kind=EventSubject.GPU_LEASE,
+        subject_id=lease.lease_id,
+        payload={
+            "gpu_index": lease.gpu_index,
+            "holder_kind": lease.holder_kind.value,
+            "holder_id": lease.holder_id,
+            **details,
+        },
+    )
+
+
+def append_lease_acquired(tx: Tx, lease: GpuLease) -> Event:
+    """``gpu_lease.acquired`` (design section 6). ``insert_lease`` already calls this."""
+    return _append_lease_event(
+        tx, EventKind.GPU_LEASE_ACQUIRED, lease, {"pre_snapshot": lease.pre_snapshot}
+    )
+
+
+def append_lease_released(
+    tx: Tx, lease: GpuLease, reason: ReleaseReason, snapshot: Mapping[str, Any] | None = None
+) -> Event:
+    """``gpu_lease.released`` (design section 6). ``release_lease`` already calls this."""
+    return _append_lease_event(
+        tx,
+        EventKind.GPU_LEASE_RELEASED,
+        lease,
+        {"reason": ReleaseReason(reason).value, "return_snapshot": snapshot},
+    )
+
+
+def append_gpu_fault_cleared(tx: Tx, by: str, *, gpu_index: int = 0) -> Event:
+    """``gpu.fault_cleared``: the operator ``by`` cleared a GPU fault, FAULT -> UNKNOWN (design section 6)."""
+    check_text(by, "gpu_fault_cleared.by")
+    return append_event(
+        tx,
+        kind=EventKind.GPU_FAULT_CLEARED,
+        subject_kind=EventSubject.GPU,
+        subject_id=str(gpu_index),
+        actor=by,
+        payload={"by": by, "from": "fault", "to": "unknown"},
+    )
 
 
 def get_lease(tx: Tx, lease_id: str) -> GpuLease | None:
@@ -942,7 +997,10 @@ def list_active_leases(tx: Tx) -> tuple[GpuLease, ...]:
 def release_lease(
     tx: Tx, lease_id: str, reason: str, return_snapshot: Mapping[str, Any] | None = None
 ) -> None:
+    """Close an active lease and append ``gpu_lease.released`` in the same transaction. ``reason`` must be a
+    ``ReleaseReason`` value; anything else raises ``ValueError`` before any statement runs."""
     _write(tx)
+    reason = ReleaseReason(reason).value
     result = tx.conn.execute(
         update(schema.gpu_leases)
         .where(schema.gpu_leases.c.lease_id == lease_id, schema.gpu_leases.c.released_at.is_(None))
@@ -956,13 +1014,18 @@ def release_lease(
     )
     if result.rowcount != 1:
         raise StaleStateError(f"gpu_leases[{lease_id}] is not an active lease")
+    lease = get_lease(tx, lease_id)
+    assert lease is not None
+    append_lease_released(tx, lease, ReleaseReason(reason), return_snapshot)
 
 
 # ---------------------------------------------------------------- engine runs and versions
 
 
 def insert_engine_run(tx: Tx, run: EngineRun) -> None:
+    """Appends ``engine_run.transition`` (from nothing) in the same transaction (design section 7.5)."""
     _insert(tx, schema.engine_runs, codec.encode_engine_run(run))
+    append_transition(tx, EventSubject.ENGINE_RUN, run.run_id, None, run.phase.value)
 
 
 def get_engine_run(tx: Tx, run_id: str) -> EngineRun | None:
@@ -996,7 +1059,8 @@ def list_engine_runs(tx: Tx, *, phases: Sequence[StrEnum] | None = None) -> tupl
 
 
 def update_engine_run(tx: Tx, before: EngineRun, after: EngineRun) -> None:
-    """Move a run along ``ENGINE_PHASE_EDGES`` (design section 7.5); the UPDATE is guarded by the old phase."""
+    """Move a run along ``ENGINE_PHASE_EDGES`` (design section 7.5); the UPDATE is guarded by the old phase.
+    Appends one ``engine_run.transition`` in the same transaction."""
     _same_key(before.run_id, after.run_id)
     if after.phase not in ENGINE_PHASE_EDGES[before.phase]:
         raise ValueError(
@@ -1012,6 +1076,9 @@ def update_engine_run(tx: Tx, before: EngineRun, after: EngineRun) -> None:
         _checked_values(
             "engine_runs", codec.encode_engine_run(before), codec.encode_engine_run(after), "run_id"
         ),
+    )
+    append_transition(
+        tx, EventSubject.ENGINE_RUN, before.run_id, before.phase.value, after.phase.value
     )
 
 
@@ -1039,6 +1106,28 @@ def list_engine_versions(
     if engine_id is not None:
         statement = statement.where(schema.engine_versions.c.engine_id == engine_id)
     return tuple(codec.decode_engine_version(r) for r in tx.conn.execute(statement).all())
+
+
+# ---------------------------------------------------------------- ingestion
+
+
+def append_ingest_quarantined(
+    tx: Tx, attempt_id: str, *, quarantine_name: str, reason: str, sha256: str | None = None
+) -> Event:
+    """``ingest.quarantined`` (design section 8 step 5): a staged file of the attempt was moved to
+    ``store\\quarantine`` under ``quarantine_name``. No asset-version row is written."""
+    check_id(attempt_id, "ingest_quarantined.attempt_id")
+    check_text(quarantine_name, "ingest_quarantined.quarantine_name")
+    check_text(reason, "ingest_quarantined.reason")
+    if sha256 is not None:
+        check_sha256(sha256, "ingest_quarantined.sha256")
+    return append_event(
+        tx,
+        kind=EventKind.INGEST_QUARANTINED,
+        subject_kind=EventSubject.ATTEMPT,
+        subject_id=attempt_id,
+        payload={"quarantine_name": quarantine_name, "reason": reason, "sha256": sha256},
+    )
 
 
 # ---------------------------------------------------------------- stop requests

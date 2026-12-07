@@ -92,7 +92,7 @@ def test_a_released_lease_frees_the_gpu_and_cannot_be_released_twice(db: Databas
         repos.insert_lease(tx, _lease("L2", holder_id="AT2"))
     with pytest.raises(StaleStateError):
         with db.write() as tx:
-            repos.release_lease(tx, "L1", "again")
+            repos.release_lease(tx, "L1", "returned")
 
 
 def test_engine_runs_are_unique_per_holder_and_per_run_tag(db: Database):
