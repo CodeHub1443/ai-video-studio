@@ -137,11 +137,20 @@ class EventKind(StrEnum):
 
 
 class ReleaseReason(StrEnum):
-    """Why a GPU lease was closed (design section 6)."""
+    """Why a GPU lease was closed (design sections 6 and 7.5). This is the one list (ruling R-64): other
+    packages import it and define none of their own.
 
-    NORMAL = "normal"
-    RETURN_FAULT = "return_fault"
+    * ``returned``: the return conditions of the engine kind held.
+    * ``return_unverified``: the SERVICE return condition did not hold.
+    * ``return_fault``: the PROCESS return condition did not hold (GPU fault).
+    * ``launch_failed``: the engine launch failed.
+    * ``stale_boot``: a lease of an earlier boot, closed at supervisor startup.
+    """
+
+    RETURNED = "returned"
     RETURN_UNVERIFIED = "return_unverified"
+    RETURN_FAULT = "return_fault"
+    LAUNCH_FAILED = "launch_failed"
     STALE_BOOT = "stale_boot"
 
 

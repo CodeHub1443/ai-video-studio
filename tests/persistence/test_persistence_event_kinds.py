@@ -58,9 +58,10 @@ def test_the_new_values_are_the_ones_of_the_brief():
         "ingest.quarantined",
     }
     assert [r.value for r in ReleaseReason] == [
-        "normal",
-        "return_fault",
+        "returned",
         "return_unverified",
+        "return_fault",
+        "launch_failed",
         "stale_boot",
     ]
 
@@ -95,7 +96,7 @@ def test_an_unknown_release_reason_changes_nothing(db: Database):
         repos.insert_lease(tx, LEASE)
     with db.write() as tx:
         with pytest.raises(ValueError, match="ReleaseReason"):
-            repos.release_lease(tx, "L1", "again")
+            repos.release_lease(tx, "L1", "normal")  # the name before R-64
     assert len(_events(db)) == 1
     with db.read() as tx:
         assert repos.get_active_lease(tx, 0) == LEASE
