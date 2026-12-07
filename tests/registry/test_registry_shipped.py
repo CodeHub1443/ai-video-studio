@@ -43,13 +43,36 @@ def test_ffmpeg_transcode_no_longer_claims_bitwise_determinism(shipped: Registry
     assert "determinism_execution_only" not in [i.code for i in shipped.warnings]
 
 
-@pytest.mark.parametrize("binding_id", ["ltx_streaming.ltx25.i2v", "ltx_streaming.ltx25.t2v"])
+_I2V_ENVIRONMENT = ("TEMP", "TMP", "HF_HOME")  # the i2v additions move to M0.5 (R-37)
+_T2V_ENVIRONMENT = (  # design m0.4 section 3.3
+    *_I2V_ENVIRONMENT,
+    "TORCH_HOME",
+    "XDG_CACHE_HOME",
+    "CUDA_CACHE_PATH",
+    "TRITON_CACHE_DIR",
+    "LTX_MODELS",
+    "LTX_DEVICE",
+    "HF_HUB_OFFLINE",
+    "TRANSFORMERS_OFFLINE",
+    "HF_HUB_DISABLE_TELEMETRY",
+    "PYTHONUNBUFFERED",
+    "PYTHONDONTWRITEBYTECODE",
+)
+
+
+@pytest.mark.parametrize(
+    ("binding_id", "environment"),
+    [
+        ("ltx_streaming.ltx25.i2v", _I2V_ENVIRONMENT),
+        ("ltx_streaming.ltx25.t2v", _T2V_ENVIRONMENT),
+    ],
+)
 def test_ltx_bindings_separate_execution_parameters_from_managed_environment(
-    shipped: Registry, binding_id: str
+    shipped: Registry, binding_id: str, environment: tuple[str, ...]
 ):
     b = shipped.bindings[binding_id]
     assert b.execution_only == ("SYNC_S1",)
-    assert b.managed_environment == ("TEMP", "TMP", "HF_HOME")
+    assert b.managed_environment == environment
     assert not {k.casefold() for k in b.execution_only} & {
         k.casefold() for k in b.managed_environment
     }
