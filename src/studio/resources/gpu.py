@@ -1,8 +1,8 @@
 """The GPU state machine (design section 6, architecture.md section 4).
 
 The state lives in memory only: after a restart the GPU is ``GPU_UNKNOWN`` and admission measures again
-(ruling R-59). ``GPU_FAULT`` is left only through ``clear_fault``; the caller records who cleared it
-(``repos.append_gpu_fault_cleared``).
+(ruling R-59). ``GPU_FAULT`` is left only through ``clear_fault``: the table gives it no edge, so ``transition``
+refuses every way out. The caller records who cleared it (``repos.append_gpu_fault_cleared``).
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ _F = GpuState.GPU_FAULT
 GPU_TRANSITIONS: Mapping[GpuState, frozenset[GpuState]] = MappingProxyType(
     {
         _U: frozenset({_I, _RG, _B}),
+        # IDLE -> UNKNOWN and RELEASED -> UNKNOWN are not taken in this package. They are kept for the supervisor
+        # (S9): a measurement that stops answering voids what was known, and UNKNOWN is the fail-safe direction.
         _I: frozenset({_RG, _L, _B, _U}),
         _RG: frozenset({_RD, _U}),
         _RD: frozenset({_L, _I, _B, _U}),
@@ -47,7 +49,7 @@ GPU_TRANSITIONS: Mapping[GpuState, frozenset[GpuState]] = MappingProxyType(
         _L: frozenset({_RT, _I}),
         _RT: frozenset({_I, _U, _F}),
         _B: frozenset({_I, _U}),
-        _F: frozenset({_U}),
+        _F: frozenset(),  # only clear_fault leaves a fault
     }
 )
 
@@ -125,20 +127,4 @@ class GpuStateMachine:
         """The explicit operator clear: GPU_FAULT -> GPU_UNKNOWN."""
         if self.state is not GpuState.GPU_FAULT:
             raise IllegalGpuTransition(f"no fault to clear in {self.state.value}")
-        self.transition(GpuState.GPU_UNKNOWN, reason="fault_cleared", at=at)
-
-    def revert_lease(
-        self,
-        previous: GpuState,
-        *,
-        released_since: datetime | None,
-        released_until: datetime | None,
-        at: datetime,
-    ) -> None:
-        """Undo LEASED after the acquiring transaction rolled back. Not a transition of the table: the
-        lease never existed (see ``LeaseManager.abort_acquire``)."""
-        if self.state is not GpuState.GPU_LEASED or previous not in ADMISSIBLE:
-            raise IllegalGpuTransition(
-                f"cannot revert {self.state.value} to {previous.value} as an aborted lease"
-            )
-        self._enter(previous, "acquire_aborted", at, released_since, released_until)
+        self._enter(GpuState.GPU_UNKNOWN, "fault_cleared", at, None, None)

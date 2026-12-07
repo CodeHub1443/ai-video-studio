@@ -84,11 +84,57 @@ def test_a_blocked_gpu_recovers_when_the_queue_clears(
     assert result.outcome is HandOffOutcome.RELEASED
 
 
-def test_own_prompts_are_not_foreign(clock: FakeClock, thresholds: AdmissionThresholds) -> None:
+def test_an_own_prompt_without_a_lease_blocks_and_is_reported(
+    clock: FakeClock, thresholds: AdmissionThresholds
+) -> None:
     service = FakeComfy(queues=(QueueSnapshot(pending=("mine",)),))
     gpu = machine(GpuState.GPU_IDLE, clock)
     result, _ = run(service, gpu, clock, thresholds, own_prompt_ids={"mine"})
-    assert result.outcome is HandOffOutcome.RELEASED
+    assert result.outcome is HandOffOutcome.OWN_PROMPT_QUEUED
+    assert (result.own_ids, result.foreign_ids) == (("mine",), ())
+    assert result.detail == "own prompt queued without a lease"
+    assert gpu.state is GpuState.GPU_BLOCKED_EXTERNAL
+    assert "request_release" not in service.calls
+
+
+def test_own_and_foreign_prompts_are_both_reported(
+    clock: FakeClock, thresholds: AdmissionThresholds
+) -> None:
+    service = FakeComfy(queues=(QueueSnapshot(running=("x",), pending=("mine",)),))
+    gpu = machine(GpuState.GPU_IDLE, clock)
+    result, _ = run(service, gpu, clock, thresholds, own_prompt_ids={"mine"})
+    assert result.outcome is HandOffOutcome.BLOCKED_EXTERNAL
+    assert (result.own_ids, result.foreign_ids) == (("mine",), ("x",))
+    assert result.detail == "own prompt queued without a lease"
+
+
+@pytest.mark.parametrize("state", [GpuState.GPU_LEASED, GpuState.GPU_RETURNING])
+def test_own_prompts_are_left_out_only_under_a_lease(state: GpuState, clock: FakeClock) -> None:
+    service = FakeComfy(queues=(QueueSnapshot(running=("mine", "x")),))
+    gpu = machine(state, clock)
+    assert check_foreign_queue(service, gpu, clock, own_prompt_ids={"mine"}) == ("x",)
+    idle_gpu = machine(GpuState.GPU_IDLE, clock)
+    assert check_foreign_queue(service, idle_gpu, clock, own_prompt_ids={"mine"}) == ("mine", "x")
+    assert idle_gpu.state is GpuState.GPU_BLOCKED_EXTERNAL
+
+
+def test_not_reachable_is_stamped_for_the_admission_round(
+    clock: FakeClock, thresholds: AdmissionThresholds
+) -> None:
+    gpu = machine(GpuState.GPU_IDLE, clock)
+    now = clock.peek()
+    result, _ = run(FakeComfy(is_reachable=False), gpu, clock, thresholds)
+    assert (result.at, result.valid_until) == (now, now + timedelta(seconds=10))
+
+
+def test_an_unreachable_service_expires_an_old_release(
+    clock: FakeClock, thresholds: AdmissionThresholds
+) -> None:
+    gpu = machine(GpuState.GPU_IDLE, clock)
+    run(FakeComfy(), gpu, clock, thresholds)
+    clock.advance(11)
+    run(FakeComfy(is_reachable=False), gpu, clock, thresholds)
+    assert gpu.state is GpuState.GPU_IDLE
 
 
 @pytest.mark.parametrize(

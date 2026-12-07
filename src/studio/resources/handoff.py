@@ -2,6 +2,12 @@
 
 ComfyUI is externally managed (ADR-0002): the studio asks it to unload and verifies by measurement. It is never
 stopped, and ``ComfyGpuService`` offers no way to stop it. S6 implements the protocol.
+
+An unreachable ComfyUI does not mean wait (ruling R-71): there is nothing to ask, the caller proceeds and the S1
+window decides whether the GPU is free.
+
+During a hand-off every queued item blocks, the studio's own included: no lease is held then, so a queued studio
+prompt is GPU work without a lease.
 """
 
 from __future__ import annotations
@@ -51,9 +57,13 @@ class ComfyGpuService(ResidentService, Protocol):
         ...
 
 
+OWN_PROMPT_WITHOUT_LEASE = "own prompt queued without a lease"
+
+
 class HandOffOutcome(StrEnum):
     RELEASED = "released"
-    NOT_REACHABLE = "not_reachable"  # nothing to release
+    NOT_REACHABLE = "not_reachable"  # nothing to release: proceed, the S1 window decides
+    OWN_PROMPT_QUEUED = "own_prompt_queued"  # only studio prompts, without a lease: wait and report
     BLOCKED_EXTERNAL = "blocked_external"  # wait and tell the operator
     QUEUE_UNKNOWN = "queue_unknown"  # wait
     RELEASE_REFUSED = "release_refused"  # wait
@@ -62,7 +72,13 @@ class HandOffOutcome(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class HandOffResult:
+    """``at`` and ``valid_until`` are set for the two outcomes a lease may follow, RELEASED and NOT_REACHABLE:
+    the S1 window must start no earlier than ``at`` and the lease be taken before ``valid_until``."""
+
     outcome: HandOffOutcome
+    at: datetime | None = None
+    own_ids: tuple[str, ...] = ()  # studio prompts found queued
+    detail: str | None = None  # text for the operator
     foreign_ids: tuple[str, ...] = ()
     s2_bytes: int | None = None
     released_at: datetime | None = None
@@ -77,13 +93,15 @@ def check_foreign_queue(
     *,
     own_prompt_ids: Set[str] = frozenset(),
 ) -> tuple[str, ...] | None:
-    """Step 1, also needed before a ComfyUI job: the foreign prompt ids, or ``None`` when ``/queue`` could not
-    be read. A foreign item blocks a GPU that is not in use; a clear queue unblocks it. While a studio lease is
-    held the items are only reported."""
+    """Step 1, also needed before a ComfyUI job: the blocking prompt ids, or ``None`` when ``/queue`` could not
+    be read. While a studio lease is held (LEASED, RETURNING) the studio's own prompts are left out and the rest is
+    only reported. Otherwise every item counts, own ones included; it blocks the GPU, and a clear queue unblocks
+    it."""
     snapshot = service.queue_snapshot()
     if snapshot is None:
         return None
-    foreign = snapshot.foreign(own_prompt_ids)
+    leased = gpu.state in (GpuState.GPU_LEASED, GpuState.GPU_RETURNING)
+    foreign = snapshot.foreign(own_prompt_ids if leased else frozenset())
     if foreign and gpu.can_transition(GpuState.GPU_BLOCKED_EXTERNAL):
         gpu.transition(GpuState.GPU_BLOCKED_EXTERNAL, reason="foreign_queue", at=clock.now())
     elif not foreign and gpu.state is GpuState.GPU_BLOCKED_EXTERNAL:
@@ -111,19 +129,35 @@ def release_comfyui(
     own_prompt_ids: Set[str] = frozenset(),
 ) -> HandOffResult:
     """Ask ComfyUI to yield the GPU and verify it. On RELEASED the state is GPU_RELEASED until ``valid_until``;
-    the S1 window, the admission and the lease must happen inside that time."""
+    the S1 window, the admission and the lease must happen inside that time. The same holds for NOT_REACHABLE.
+    ``own_prompt_ids`` only names the studio's prompts in the report; it exempts nothing."""
     if gpu.state not in _HANDOFF_FROM:
         raise IllegalGpuTransition(f"no hand-off from {gpu.state.value}")
     if not service.reachable():
+        now = clock.now()
         if gpu.state is GpuState.GPU_BLOCKED_EXTERNAL:
-            gpu.transition(GpuState.GPU_UNKNOWN, reason="service_gone", at=clock.now())
-        return HandOffResult(outcome=HandOffOutcome.NOT_REACHABLE)
+            gpu.transition(GpuState.GPU_UNKNOWN, reason="service_gone", at=now)
+        gpu.expire_released(now)
+        return HandOffResult(
+            outcome=HandOffOutcome.NOT_REACHABLE,
+            at=now,
+            valid_until=now + timedelta(seconds=thresholds.released_validity_s),
+        )
 
-    foreign = check_foreign_queue(service, gpu, clock, own_prompt_ids=own_prompt_ids)
-    if foreign is None:
+    queued = check_foreign_queue(service, gpu, clock)
+    if queued is None:
         return HandOffResult(outcome=HandOffOutcome.QUEUE_UNKNOWN)
-    if foreign:
-        return HandOffResult(outcome=HandOffOutcome.BLOCKED_EXTERNAL, foreign_ids=foreign)
+    if queued:
+        own = tuple(p for p in queued if p in own_prompt_ids)
+        foreign = tuple(p for p in queued if p not in own_prompt_ids)
+        return HandOffResult(
+            outcome=HandOffOutcome.BLOCKED_EXTERNAL
+            if foreign
+            else HandOffOutcome.OWN_PROMPT_QUEUED,
+            foreign_ids=foreign,
+            own_ids=own,
+            detail=OWN_PROMPT_WITHOUT_LEASE if own else None,
+        )
 
     if not service.request_release():
         return HandOffResult(outcome=HandOffOutcome.RELEASE_REFUSED)
@@ -146,6 +180,7 @@ def release_comfyui(
                 )
                 return HandOffResult(
                     outcome=HandOffOutcome.RELEASED,
+                    at=now,
                     s2_bytes=reserved,
                     released_at=now,
                     valid_until=until,

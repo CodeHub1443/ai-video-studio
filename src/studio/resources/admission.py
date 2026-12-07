@@ -1,6 +1,7 @@
 """Dynamic admission (ADR-0007, design section 6): may this job start now?
 
-``decide`` is pure. It admits iff, over a window of ``window_samples`` samples ``window_interval_s`` apart:
+``decide`` is pure. It admits iff, over a window of ``window_samples`` samples ``window_interval_s`` apart
+(timestamps strictly increasing, every gap at least ``MIN_GAP_FRACTION`` of the interval):
 
     S1.free_min >= need_vram + new_context_term + vram_margin   and   S1.max - S1.min <= vram_jitter_mb
     RAM.min     >= ram_gb    + ram_reserve_gb
@@ -16,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from itertools import pairwise
 
 from studio.config.hardware import AdmissionThresholds
 from studio.domain.canonical import ParamMap, freeze_params
@@ -28,6 +30,10 @@ from studio.resources.probe import (
     gb_to_bytes,
     mb_to_bytes,
 )
+
+# Both are provisional (ruling R-71), like every admission threshold.
+MIN_GAP_FRACTION = 0.9  # of window_interval_s: the smallest gap between two samples of a window
+MAX_WINDOW_AGE_INTERVALS = 2.0  # of window_interval_s: the oldest last sample a lease accepts
 
 
 class Verdict(StrEnum):
@@ -93,6 +99,10 @@ class WindowSummary:
     vram_total: int | None
     ram_min: int | None
     commit_min: int | None
+    min_gap_s: float | None  # smallest step between consecutive samples; None below two samples
+
+    def spaced(self, interval_s: float) -> bool:
+        return self.min_gap_s is not None and self.min_gap_s >= MIN_GAP_FRACTION * interval_s
 
     def vram_complete(self, thresholds: AdmissionThresholds) -> bool:
         return self.samples >= thresholds.window_samples and self.vram_free_min is not None
@@ -164,6 +174,7 @@ def summarize(samples: Sequence[ResourceSample], gpu_index: int = 0) -> WindowSu
         vram_total=None if last_gpu is None else last_gpu.total_bytes,
         ram_min=min(ram, default=None),
         commit_min=min(commit, default=None),
+        min_gap_s=min(((b.at - a.at).total_seconds() for a, b in pairwise(samples)), default=None),
     )
 
 
@@ -237,6 +248,8 @@ def _wait_reasons(
     reasons: list[str] = []
     if window.samples < thresholds.window_samples:
         reasons.append("window_incomplete")
+    if window.samples >= 2 and not window.spaced(thresholds.window_interval_s):
+        reasons.append("window_spacing")
     if need.uses_gpu:
         if window.vram_free_min is None:
             reasons.append("vram_unmeasured")

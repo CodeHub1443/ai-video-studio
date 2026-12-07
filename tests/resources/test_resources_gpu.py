@@ -33,7 +33,6 @@ EDGES = {
     (L, RT), (L, ID),
     (RT, ID), (RT, U), (RT, F),
     (B, ID), (B, U),
-    (F, U),
 }  # fmt: skip
 
 
@@ -103,17 +102,12 @@ def test_a_measurement_never_clears_a_fault() -> None:
 
 def test_only_an_explicit_clear_leaves_a_fault() -> None:
     gpu = machine(F)
+    for target in GpuState:
+        assert not gpu.can_transition(target)
+    with pytest.raises(IllegalGpuTransition):
+        gpu.transition(U, reason="nvml_silent", at=NOW)
+    assert gpu.state is F
     gpu.clear_fault(NOW)
-    assert gpu.state is U
+    assert gpu.state is U and gpu.history[-1] == (F, U, "fault_cleared", NOW)
     with pytest.raises(IllegalGpuTransition):
         gpu.clear_fault(NOW)
-
-
-@pytest.mark.parametrize(("state", "previous"), [(ID, ID), (L, U), (L, F)])
-def test_revert_lease_only_from_leased_to_an_admissible_state(
-    state: GpuState, previous: GpuState
-) -> None:
-    gpu = machine(state)
-    with pytest.raises(IllegalGpuTransition):
-        gpu.revert_lease(previous, released_since=None, released_until=None, at=NOW)
-    assert gpu.state is state

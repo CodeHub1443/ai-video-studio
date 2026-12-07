@@ -12,7 +12,8 @@ The RAM rule is provisional (ruling R-58): returned when available RAM is at lea
 A dedicated threshold is to be added to the hardware profile later (T-53).
 
 The ``await_*`` functions only measure and wait (and close the job object on a fault); ``finish_return``
-records the result.
+writes the release in the caller's transaction. The caller then confirms it (``LeaseManager.confirm_release``).
+The status of an outcome is the ``ReleaseReason`` the lease is released with.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from studio.config.hardware import AdmissionThresholds
@@ -32,7 +32,7 @@ from studio.registry.schema import EngineKind, EngineSpec
 from studio.resources.admission import WindowSummary, summarize
 from studio.resources.gpu import GpuState, GpuStateMachine
 from studio.resources.handoff import ComfyGpuService
-from studio.resources.lease import LeaseFacts, LeaseManager, LeaseNotAllowed
+from studio.resources.lease import LeaseManager, LeaseNotAllowed, PendingRelease
 from studio.resources.probe import (
     ResourceProbe,
     ResourceSample,
@@ -55,23 +55,10 @@ class ProcessTree(Protocol):
         ...
 
 
-class ReturnStatus(StrEnum):
-    RETURNED = "returned"
-    RETURN_UNVERIFIED = "return_unverified"
-    RETURN_FAULT = "return_fault"
-
-
-_REASON_FOR = {
-    ReturnStatus.RETURNED: ReleaseReason.RETURNED,
-    ReturnStatus.RETURN_UNVERIFIED: ReleaseReason.RETURN_UNVERIFIED,
-    ReturnStatus.RETURN_FAULT: ReleaseReason.RETURN_FAULT,
-}
-
-
 @dataclass(frozen=True, kw_only=True)
 class ReturnOutcome:
     kind: EngineKind
-    status: ReturnStatus
+    status: ReleaseReason  # returned, return_unverified or return_fault
     reasons: tuple[str, ...]  # why it did not return; empty when it did
     ended_at: datetime
     finished_at: datetime
@@ -147,7 +134,7 @@ def await_process_return(
             closed = False  # the fault stands; the outcome says no close was made
     return ReturnOutcome(
         kind=EngineKind.PROCESS,
-        status=ReturnStatus.RETURNED if returned else ReturnStatus.RETURN_FAULT,
+        status=ReleaseReason.RETURNED if returned else ReleaseReason.RETURN_FAULT,
         reasons=tuple(reasons),
         ended_at=ended_at,
         finished_at=now,
@@ -199,7 +186,7 @@ def await_service_return(
         if returned or now >= deadline:
             return ReturnOutcome(
                 kind=EngineKind.SERVICE,
-                status=ReturnStatus.RETURNED if returned else ReturnStatus.RETURN_UNVERIFIED,
+                status=ReleaseReason.RETURNED if returned else ReleaseReason.RETURN_UNVERIFIED,
                 reasons=() if returned else (reason,),
                 ended_at=ended_at,
                 finished_at=now,
@@ -259,13 +246,13 @@ def begin_return(gpu: GpuStateMachine, at: datetime) -> None:
 
 def finish_return(
     tx: Tx, manager: LeaseManager, *, gpu: GpuStateMachine, lease_id: str, outcome: ReturnOutcome
-) -> LeaseFacts:
-    """Release the lease with the reason of the outcome: returned -> IDLE, unverified -> UNKNOWN,
-    fault -> FAULT."""
+) -> PendingRelease:
+    """Write the release with the reason of the outcome. After the commit, ``confirm_release`` moves the GPU:
+    returned -> IDLE, unverified -> UNKNOWN, fault -> FAULT."""
     return manager.release(
         tx,
         gpu=gpu,
         lease_id=lease_id,
-        reason=_REASON_FOR[outcome.status],
+        reason=outcome.status,
         return_snapshot=outcome.return_snapshot,
     )

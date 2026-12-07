@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from tests.fakes.clock import DEFAULT_START, FakeClock
@@ -16,7 +16,7 @@ from tests.fakes.clock import DEFAULT_START, FakeClock
 from studio.registry.loader import load_registry
 from studio.registry.schema import EngineSpec
 from studio.resources.admission import WindowSummary, summarize
-from studio.resources.handoff import QueueSnapshot
+from studio.resources.handoff import HandOffOutcome, HandOffResult, QueueSnapshot
 from studio.resources.probe import GIB, GpuMemory, ResourceSample
 
 SHIPPED = Path(__file__).resolve().parents[2] / "config" / "registry"
@@ -51,9 +51,22 @@ def sample(reading: Reading, at: datetime = DEFAULT_START) -> ResourceSample:
     )
 
 
-def window(*readings: Reading, at: datetime = DEFAULT_START) -> WindowSummary:
-    """Five equal default readings unless readings are given."""
-    return summarize([sample(r, at) for r in readings or (Reading(),) * 5])
+def window(*readings: Reading, at: datetime = DEFAULT_START, gap_s: float = 1.0) -> WindowSummary:
+    """Five equal default readings unless readings are given, ``gap_s`` apart, the last one at ``at``."""
+    values = readings or (Reading(),) * 5
+    last = len(values) - 1
+    return summarize(
+        [sample(r, at - timedelta(seconds=gap_s * (last - i))) for i, r in enumerate(values)]
+    )
+
+
+def unreachable(now: datetime) -> HandOffResult:
+    """A NOT_REACHABLE hand-off made just before a default window that ends at ``now``."""
+    return HandOffResult(
+        outcome=HandOffOutcome.NOT_REACHABLE,
+        at=now - timedelta(seconds=4),
+        valid_until=now + timedelta(seconds=6),
+    )
 
 
 class FakeSleeper:

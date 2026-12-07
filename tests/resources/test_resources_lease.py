@@ -1,4 +1,4 @@
-"""The lease against a real (temporary) database: one active lease, the sleep guard, abort and startup."""
+"""The lease against a real (temporary) database: one active lease, two-phase commit, sleep guard, startup."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy.exc import IntegrityError
-from tests.fakes.clock import FakeClock, FakeIds
-from tests.resources.fakes import FakeSetter, Reading, window
+from tests.fakes.clock import DEFAULT_START, FakeClock, FakeIds
+from tests.resources.fakes import FakeSetter, Reading, unreachable, window
 
 from studio.config.hardware import AdmissionThresholds
 from studio.persistence import repos
@@ -19,6 +19,7 @@ from studio.persistence.vocab import EventKind, HolderKind, ReleaseReason
 from studio.registry.schema import EngineKind, GpuClass
 from studio.resources.admission import AdmissionDecision, AdmissionNeed, Verdict, decide
 from studio.resources.gpu import GpuState, GpuStateMachine
+from studio.resources.handoff import HandOffOutcome, HandOffResult
 from studio.resources.lease import (
     LeaseAction,
     LeaseConflict,
@@ -76,11 +77,31 @@ def manager(setter: FakeSetter) -> LeaseManager:
     return LeaseManager(SleepGuard(setter))
 
 
-def acquire(db: Database, manager: LeaseManager, gpu: GpuStateMachine, clock: FakeClock):
+def hand_off_for(gpu: GpuStateMachine, clock: FakeClock) -> HandOffResult:
+    """The hand-off that matches the machine: its standing release, otherwise an unreachable ComfyUI."""
+    if gpu.state is GpuState.GPU_RELEASED:
+        return HandOffResult(
+            outcome=HandOffOutcome.RELEASED,
+            at=gpu.released_since,
+            released_at=gpu.released_since,
+            valid_until=gpu.released_until,
+        )
+    return unreachable(clock.peek())
+
+
+def stage(db: Database, manager: LeaseManager, gpu: GpuStateMachine, clock: FakeClock):
     with db.write() as tx:
         return manager.acquire_for_attempt(
-            tx, gpu=gpu, decision=admitted(clock), attempt_id=HOLDERS.new_id()
+            tx,
+            gpu=gpu,
+            decision=admitted(clock),
+            attempt_id=HOLDERS.new_id(),
+            hand_off=hand_off_for(gpu, clock),
         )
+
+
+def acquire(db: Database, manager: LeaseManager, gpu: GpuStateMachine, clock: FakeClock):
+    return manager.confirm_acquire(stage(db, manager, gpu, clock))
 
 
 def lease_events(db: Database) -> list[EventKind]:
@@ -137,7 +158,6 @@ def test_the_database_refuses_a_second_active_lease(
     assert gpu.state is GpuState.GPU_IDLE
     assert other_setter.flags == [] and setter.flags == [ON]
     assert [lease.lease_id for lease in active(db)] == [first.lease_id]
-    assert not other.abort_acquire(gpu)
 
 
 def test_the_guard_is_set_and_cleared_once_per_lease(
@@ -148,13 +168,14 @@ def test_the_guard_is_set_and_cleared_once_per_lease(
         facts = acquire(db, manager, gpu, clock)
         gpu.transition(GpuState.GPU_RETURNING, reason="t", at=clock.peek())
         with db.write() as tx:
-            done = manager.release(
+            token = manager.release(
                 tx,
                 gpu=gpu,
                 lease_id=facts.lease_id,
                 reason=ReleaseReason.RETURNED,
                 return_snapshot={"vram_free_bytes": 1},
             )
+        done = manager.confirm_release(token)
         assert done.sleep_guard_ok and done.action is LeaseAction.RELEASED
         assert done.holder_id == facts.holder_id
     assert setter.flags == [ON, OFF, ON, OFF]
@@ -183,12 +204,13 @@ def test_release_reasons(
     facts = acquire(db, manager, gpu, clock)
     gpu.state = source
     with db.write() as tx:
-        manager.release(tx, gpu=gpu, lease_id=facts.lease_id, reason=reason)
+        token = manager.release(tx, gpu=gpu, lease_id=facts.lease_id, reason=reason)
+    assert gpu.state is source
+    manager.confirm_release(token)
     assert gpu.state is target
     with db.read() as tx:
         row = repos.get_lease(tx, facts.lease_id)
     assert row is not None and row.release_reason == reason.value
-    assert not manager.abort_acquire(gpu)
 
 
 def test_a_release_in_the_wrong_state_writes_nothing(
@@ -239,7 +261,7 @@ def test_a_lease_within_the_release_validity(
     db: Database, manager: LeaseManager, clock: FakeClock
 ) -> None:
     gpu = released(clock)
-    clock.advance(10)
+    clock.advance(9.999)
     facts = acquire(db, manager, gpu, clock)
     assert facts.gpu_before is GpuState.GPU_RELEASED
 
@@ -264,23 +286,75 @@ def test_a_window_from_before_the_release_is_refused(
         manager.acquire_for_attempt(tx, gpu=gpu, decision=stale, attempt_id=HOLDERS.new_id())
 
 
-def test_abort_acquire_after_tx1_rolled_back(
+def test_a_rolled_back_acquire_leaves_memory_untouched(
     db: Database, manager: LeaseManager, setter: FakeSetter, clock: FakeClock
 ) -> None:
     gpu = released(clock)
-    since, until = gpu.released_since, gpu.released_until
+    clock.advance(4)
+    before = (gpu.state, gpu.released_since, gpu.released_until, list(gpu.history))
     with pytest.raises(RuntimeError, match="tx1"), db.write() as tx:
         manager.acquire_for_attempt(
-            tx, gpu=gpu, decision=admitted(clock), attempt_id=HOLDERS.new_id()
+            tx,
+            gpu=gpu,
+            decision=admitted(clock),
+            attempt_id=HOLDERS.new_id(),
+            hand_off=hand_off_for(gpu, clock),
         )
         raise RuntimeError("tx1 failed later")
     assert active(db) == () and lease_events(db) == []
-    assert manager.abort_acquire(gpu)
-    assert gpu.state is GpuState.GPU_RELEASED
-    assert (gpu.released_since, gpu.released_until) == (since, until)
-    assert setter.flags == [ON, OFF]
-    assert not manager.abort_acquire(gpu)
-    assert setter.flags == [ON, OFF]
+    assert (gpu.state, gpu.released_since, gpu.released_until, list(gpu.history)) == before
+    assert setter.flags == []
+    facts = acquire(db, manager, gpu, clock)  # and the next try works
+    assert [lease.lease_id for lease in active(db)] == [facts.lease_id]
+
+
+def test_memory_and_guard_change_only_at_confirm(
+    db: Database, manager: LeaseManager, setter: FakeSetter, clock: FakeClock
+) -> None:
+    gpu = idle()
+    token = stage(db, manager, gpu, clock)
+    assert gpu.state is GpuState.GPU_IDLE and setter.flags == []
+    assert token.facts.sleep_guard_ok is None and len(active(db)) == 1
+    facts = manager.confirm_acquire(token)
+    assert gpu.state is GpuState.GPU_LEASED and setter.flags == [ON]
+    assert facts.sleep_guard_ok and facts.lease_id == token.lease_id
+    with pytest.raises(LeaseNotAllowed):
+        manager.confirm_acquire(token)
+    assert setter.flags == [ON]
+
+
+def test_a_superseded_token_cannot_be_confirmed(
+    db: Database, manager: LeaseManager, setter: FakeSetter, clock: FakeClock
+) -> None:
+    gpu = idle()
+    tokens = []
+    with pytest.raises(RuntimeError, match="tx1"), db.write() as tx:
+        tokens.append(
+            manager.acquire_for_attempt(
+                tx,
+                gpu=gpu,
+                decision=admitted(clock),
+                attempt_id=HOLDERS.new_id(),
+                hand_off=unreachable(clock.peek()),
+            )
+        )
+        raise RuntimeError("tx1 failed later")
+    retry = stage(db, manager, gpu, clock)
+    with pytest.raises(LeaseNotAllowed):
+        manager.confirm_acquire(tokens[0])
+    assert gpu.state is GpuState.GPU_IDLE
+    assert manager.confirm_acquire(retry).lease_id == retry.lease_id
+
+
+def test_a_refused_acquire_keeps_the_committed_token_confirmable(
+    db: Database, manager: LeaseManager, clock: FakeClock
+) -> None:
+    gpu = idle()
+    token = stage(db, manager, gpu, clock)
+    with pytest.raises(LeaseConflict):
+        stage(db, manager, gpu, clock)
+    manager.confirm_acquire(token)
+    assert gpu.state is GpuState.GPU_LEASED
 
 
 def test_a_crash_inside_acquire_changes_nothing(
@@ -291,33 +365,22 @@ def test_a_crash_inside_acquire_changes_nothing(
     with pytest.raises(InjectedCrash):
         acquire(db, manager, gpu, clock)
     assert gpu.state is GpuState.GPU_IDLE and setter.flags == []
-    assert not manager.abort_acquire(gpu)
     assert active(db) == ()
-
-
-def test_a_refused_acquire_does_not_let_abort_undo_the_held_lease(
-    db: Database, manager: LeaseManager, setter: FakeSetter, clock: FakeClock
-) -> None:
-    gpu = idle()
-    acquire(db, manager, gpu, clock)
-    with pytest.raises(LeaseNotAllowed):
-        acquire(db, manager, gpu, clock)
-    assert not manager.abort_acquire(gpu)
-    assert gpu.state is GpuState.GPU_LEASED and setter.flags == [ON]
 
 
 def test_calibration_lease(db: Database, manager: LeaseManager, clock: FakeClock) -> None:
     run_id = HOLDERS.new_id()
     with db.write() as tx:
-        facts = manager.acquire_for_calibration(
+        token = manager.acquire_for_calibration(
             tx,
             gpu=idle(),
             engine_kind=EngineKind.PROCESS,
             run_id=run_id,
             baseline=window(at=clock.peek()),
             thresholds=T,
+            hand_off=unreachable(clock.peek()),
         )
-    assert (facts.holder_kind, facts.holder_id) == (HolderKind.CALIBRATION, run_id)
+    assert (token.facts.holder_kind, token.facts.holder_id) == (HolderKind.CALIBRATION, run_id)
 
 
 @pytest.mark.parametrize(
@@ -327,8 +390,9 @@ def test_calibration_lease(db: Database, manager: LeaseManager, clock: FakeClock
         (EngineKind.PROCESS, window(Reading())),
         (EngineKind.PROCESS, window(*(Reading(),) * 4, Reading(ram=None))),
         (EngineKind.PROCESS, window(*(Reading(),) * 4, Reading(free=0))),
+        (EngineKind.PROCESS, window(gap_s=0)),
     ],
-    ids=["tool", "short", "unmeasured", "unstable"],
+    ids=["tool", "short", "unmeasured", "unstable", "burst"],
 )
 def test_calibration_needs_a_usable_baseline(
     kind: EngineKind, baseline, db: Database, manager: LeaseManager
@@ -341,6 +405,7 @@ def test_calibration_needs_a_usable_baseline(
             run_id=HOLDERS.new_id(),
             baseline=baseline,
             thresholds=T,
+            hand_off=unreachable(DEFAULT_START),
         )
 
 
@@ -360,10 +425,10 @@ def test_startup_closes_every_active_lease_as_stale(
             ),
         )
     with db.write() as tx:
-        closed = close_stale_leases(tx)
+        closed = close_stale_leases(tx, gpu=GpuStateMachine())
     assert len(closed) == 2 and closed[0].lease_id == first.lease_id
     assert {f.reason for f in closed} == {ReleaseReason.STALE_BOOT}
     assert active(db) == ()
     assert lease_events(db).count(EventKind.GPU_LEASE_RELEASED) == 2
     with db.write() as tx:
-        assert close_stale_leases(tx) == ()
+        assert close_stale_leases(tx, gpu=GpuStateMachine()) == ()

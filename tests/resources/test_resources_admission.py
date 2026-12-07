@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import pytest
@@ -17,8 +18,9 @@ from tests.resources.fakes import (
     window,
 )
 
-from studio.config.hardware import AdmissionThresholds
+from studio.config.hardware import AdmissionThresholds, HardwareProfile
 from studio.domain.recovery import AdmissionRefusal
+from studio.registry.compat import _evaluate
 from studio.registry.loader import load_registry
 from studio.registry.schema import EngineKind, GpuClass
 from studio.resources.admission import (
@@ -196,3 +198,61 @@ def test_an_empty_window_has_no_numbers() -> None:
     assert summary.samples == 0
     assert summary.vram_free_min is None and summary.first_at is None
     assert summary.to_snapshot()["first_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("gap_s", "ok"),
+    [(0.0, False), (0.899999, False), (0.9, True), (1.0, True), (5.0, True), (-1.0, False)],
+)
+def test_the_samples_must_be_spaced(gap_s: float, ok: bool) -> None:
+    decision = decide(need(), window(gap_s=gap_s), T)
+    assert decision.verdict is (Verdict.ADMIT if ok else Verdict.WAIT)
+    assert decision.reasons == (() if ok else ("window_spacing",))
+
+
+def test_one_short_gap_is_enough_to_wait() -> None:
+    clock = FakeClock()
+    probe = ScriptedProbe(clock)
+    samples = []
+    for step in (0, 1, 1, 0.5, 1):
+        clock.advance(step)
+        samples.append(probe.sample())
+    assert decide(need(), summarize(samples), T).reasons == ("window_spacing",)
+
+
+def test_the_spacing_follows_the_interval_threshold() -> None:
+    slow = AdmissionThresholds(window_interval_s=2.0)
+    assert decide(need(), window(gap_s=1.8), slow).verdict is Verdict.ADMIT
+    assert decide(need(), window(gap_s=1.7), slow).reasons == ("window_spacing",)
+
+
+gigabytes = st.floats(min_value=0, max_value=64)
+
+
+@given(
+    vram=gigabytes,
+    margin=st.floats(min_value=0, max_value=4),
+    context_mb=st.integers(min_value=0, max_value=4096),
+    includes=st.sampled_from([None, True, False]),
+    kind=st.sampled_from([EngineKind.PROCESS, EngineKind.SERVICE]),
+)
+def test_required_vram_agrees_with_the_static_check(
+    vram, margin, context_mb, includes, kind
+) -> None:
+    """Each dynamic term is rounded up alone, so the sum is 0 to 2 bytes above the static one."""
+    shipped = load_registry(SHIPPED).bindings["comfyui.z_image_turbo.t2i"]
+    resources = shipped.resources.model_copy(
+        update={
+            "gpu": GpuClass.EXCLUSIVE,
+            "vram_gb": shipped.resources.vram_gb.model_copy(update={"value": vram}),
+            "estimate_includes_context": includes,
+        }
+    )
+    thresholds = AdmissionThresholds(vram_margin_gb=margin, default_cuda_context_mb=context_mb)
+    profile = HardwareProfile(name="t", gpu_vram_total_gb=128, thresholds=thresholds)
+    static = _evaluate(shipped.model_copy(update={"resources": resources}), kind, profile)
+    dynamic = decide(
+        need(engine_kind=kind, vram_gb=vram, estimate_includes_context=includes), None, thresholds
+    )
+    assert static.required_vram_gb is not None and dynamic.numbers.vram_required is not None
+    assert 0 <= dynamic.numbers.vram_required - math.floor(static.required_vram_gb * GIB) <= 2
