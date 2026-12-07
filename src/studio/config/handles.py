@@ -14,9 +14,14 @@ Protocol, for every primitive that takes an ``Authorization``:
 3. the opened handle is checked: not a reparse point, the expected object type, and its final path
    (``GetFinalPathNameByHandleW``, ``FILE_NAME_NORMALIZED``, ``\\\\?\\`` stripped, compared with
    ``same_path``) equals the authorized path. A handle that THIS call created and that fails a check is
-   deleted through the handle before the error is raised; a pre-existing object is only closed;
+   deleted through the handle before the error is raised; a pre-existing object is only closed. That
+   includes the source of a rename: when a rename succeeded but cannot be verified, the file is left where
+   it is, the handle is closed and ``RenameUnverified`` is raised;
 4. directory handles share read and write but never delete, so a held folder cannot be renamed or replaced
-   under the handle.
+   under the handle;
+5. rename, set-read-only and delete re-read the hard-link count through the handle immediately before the
+   syscall and refuse a multi-link file (ADR-0008 P-2). A move needs a MOVE_SOURCE authorization for the
+   source and a WRITE authorization for the target (R-67).
 
 Backing calls (ctypes only; ``kernel32`` and ``ntdll``): ``CreateFileW`` (open_dir), ``NtCreateFile``
 (create_dir, create_temp_file, reopen), ``GetFileInformationByHandleEx`` (``FileIdInfo``,
@@ -55,6 +60,7 @@ __all__ = [
     "HandleError",
     "HandleRefused",
     "NameClash",
+    "RenameUnverified",
     "SharingViolation",
     "TempFile",
     "create_dir",
@@ -78,6 +84,17 @@ class HandleRefused(AccessDenied):
 
 class FileIdMismatch(HandleRefused):
     """The reopened file's ID differs from the recorded one: another file now has the name."""
+
+
+class RenameUnverified(HandleRefused):
+    """The rename syscall succeeded but the result failed verification. Nothing was deleted and the handle
+    is closed. ``landed`` is the final path read from the handle, or None when it could not be read."""
+
+    def __init__(self, message: str, *, source: Path, target: Path, landed: str | None) -> None:
+        super().__init__(message)
+        self.source = source
+        self.target = target
+        self.landed = landed
 
 
 class HandleError(OSError):
@@ -437,6 +454,18 @@ def _check_object(h: int, path: Path, *, directory: bool) -> None:
         raise HandleRefused(f"{path}: the opened handle resolves to {final}")
 
 
+def _single_link(h: int, path: Path) -> None:
+    """Refuse a file with more than one hard link, as read through the handle."""
+    std = _info(h, _INFO_STANDARD, _FileStandardInfo, "GetFileInformationByHandleEx(standard)")
+    if std.NumberOfLinks != 1:
+        raise HandleRefused(f"{path}: has {std.NumberOfLinks} hard links")
+
+
+def _landed(h: int) -> str:
+    """The final path of a file just renamed."""
+    return _normalised_final_path(h)
+
+
 def _wrap(
     raw: int, path: Path, auth: Authorization, *, directory: bool, created: bool, cls: type[Any]
 ) -> Any:
@@ -495,8 +524,9 @@ def _nt_create(
 ) -> tuple[int, bool]:
     """``NtCreateFile`` relative to ``parent_raw``. Returns (handle, created)."""
     us = _UnicodeString()
-    us.Length = len(name) * 2
-    us.MaximumLength = len(name) * 2 + 2
+    size = len(name.encode("utf-16-le", "surrogatepass"))  # bytes of UTF-16 units, not code points
+    us.Length = size
+    us.MaximumLength = size + 2
     us.Buffer = name
     oa = _ObjectAttributes()
     oa.Length = ctypes.sizeof(_ObjectAttributes)
@@ -519,6 +549,10 @@ def _nt_create(
         0,
     )
     if status & 0xFFFFFFFF:
+        if out.value:  # an informational or warning status can still return a handle
+            if iosb.Information == _FILE_CREATED:
+                _discard(out.value)
+            _close_raw(out.value)
         raise _nt_error(what, status)
     assert out.value is not None
     return out.value, iosb.Information == _FILE_CREATED
@@ -660,9 +694,9 @@ def reopen(
 ) -> FileHandle:
     """Open the existing file named by ``auth.path`` relative to ``parent`` with DELETE access and
     ``FILE_SHARE_READ`` only, then verify it is a single-link file with the recorded ``expected`` ID at
-    the authorized path. ``auth`` is for WRITE or DELETE. A sharing violation raises ``SharingViolation``;
+    the authorized path. ``auth`` is for WRITE, DELETE or MOVE_SOURCE. A sharing violation raises ``SharingViolation``;
     a different file ID raises ``FileIdMismatch``. A failed check closes the handle and deletes nothing."""
-    fresh = _authorize_use(policy, auth, _MUTATING)
+    fresh = _authorize_use(policy, auth, _MUTATING | {FsOp.MOVE_SOURCE})
     name = _child_name(fresh)
     parent_raw = _check_parent(parent, fresh)
     raw, _ = _nt_create(
@@ -679,11 +713,7 @@ def reopen(
         raw, fresh.path, fresh, directory=False, created=False, cls=FileHandle
     )
     try:
-        std = _info(
-            raw, _INFO_STANDARD, _FileStandardInfo, "GetFileInformationByHandleEx(standard)"
-        )
-        if std.NumberOfLinks != 1:
-            raise HandleRefused(f"{fresh.path}: has {std.NumberOfLinks} hard links")
+        _single_link(raw, fresh.path)
         if file_id(handle) != expected:
             raise FileIdMismatch(f"{fresh.path}: the file ID differs from the recorded one")
     except BaseException:
@@ -698,6 +728,7 @@ def reopen(
 def rename_by_handle(
     policy: AccessPolicy,
     handle: FileHandle,
+    source_auth: Authorization,
     target_auth: Authorization,
     target_dir: DirHandle,
 ) -> None:
@@ -705,10 +736,17 @@ def rename_by_handle(
     ``NtSetInformationFile(FileRenameInformation)`` on the handle (PD-1: kernel32's ``FileRenameInfo``
     refuses a ``RootDirectory`` on this machine): ``RootDirectory`` = ``target_dir``, a relative name,
     ``ReplaceIfExists = FALSE``. A name clash raises ``NameClash`` and leaves both files unchanged.
-    The handle needs DELETE access (``create_temp_file`` and ``reopen`` give it). On success
-    ``handle.path`` and ``handle.auth`` become the target's."""
+    The handle needs DELETE access (``create_temp_file`` and ``reopen`` give it). ``source_auth`` must be
+    a MOVE_SOURCE authorization for ``handle.path`` (R-67) and ``target_auth`` a WRITE authorization.
+
+    On success ``handle.path`` and ``handle.auth`` become the target's. If the rename succeeded but the
+    landing path or link count cannot be verified, nothing is deleted, the handle is closed,
+    ``handle.path`` names the landing path when it could be read (else the target) and
+    ``RenameUnverified`` is raised."""
     raw = handle._h()
-    _authorize_use(policy, handle.auth, _MUTATING)  # the source is still where we think it is
+    source = _authorize_use(policy, source_auth, frozenset({FsOp.MOVE_SOURCE}))
+    if not same_path(source.path, handle.path):
+        raise HandleRefused(f"{source.path}: is not the object behind the handle ({handle.path})")
     fresh = _authorize_use(policy, target_auth, frozenset({FsOp.WRITE}))
     name = _child_name(fresh)
     dir_raw = _check_parent(target_dir, fresh)
@@ -725,18 +763,32 @@ def rename_by_handle(
     # RootDirectory is set, on this machine. The same operation one layer down, on the same handle with the
     # same buffer, is the handle-based fallback pre-approved by R-56.
     iosb = _IoStatusBlock()
+    _single_link(raw, handle.path)
     status = _api().n.NtSetInformationFile(
         raw, ctypes.byref(iosb), buf, ctypes.sizeof(buf), _NT_FILE_RENAME_INFORMATION
     )
     if status & 0xFFFFFFFF:
         raise _nt_error(f"rename {handle.path} to {fresh.path}", status)
-    landed = _normalised_final_path(raw)
-    if not same_path(landed, fresh.path):
-        _discard(raw)  # it landed somewhere unexpected: remove it through the handle
-        handle.close()
-        raise HandleRefused(f"{fresh.path}: the renamed file resolves to {landed}")
-    handle.path = fresh.path
+    old = handle.path
+    handle.path = fresh.path  # the file has moved, whatever the checks below say
     handle.auth = fresh
+    landed: str | None = None
+    try:
+        landed = _landed(raw)
+        if not same_path(landed, fresh.path):
+            handle.path = Path(landed)
+            raise HandleRefused(f"the renamed file resolves to {landed}")
+        _single_link(raw, fresh.path)
+    except BaseException as exc:
+        handle.close()  # never delete: the file existed before this call
+        if not isinstance(exc, Exception):
+            raise
+        raise RenameUnverified(
+            f"{old} renamed to {fresh.path} but not verified: {exc}",
+            source=old,
+            target=fresh.path,
+            landed=landed,
+        ) from exc
 
 
 # --- 7. delete_by_handle -------------------------------------------------------------------------------
@@ -755,6 +807,7 @@ def delete_by_handle(
     final = _normalised_final_path(raw)
     if not same_path(final, handle.path):
         raise HandleRefused(f"{handle.path}: the handle now resolves to {final}")
+    _single_link(raw, handle.path)
     flag = _FileDispositionInfo(True)
     if not _api().k.SetFileInformationByHandle(
         raw, _INFO_DISPOSITION, ctypes.byref(flag), ctypes.sizeof(flag)
@@ -776,6 +829,7 @@ def set_readonly(policy: AccessPolicy, handle: FileHandle) -> None:
     current = _info(raw, _INFO_BASIC, _FileBasicInfo, "GetFileInformationByHandleEx(basic)")
     new = _FileBasicInfo()
     new.FileAttributes = (current.FileAttributes | _ATTR_READONLY) & ~_ATTR_NORMAL
+    _single_link(raw, handle.path)
     if not _api().k.SetFileInformationByHandle(
         raw, _INFO_BASIC, ctypes.byref(new), ctypes.sizeof(new)
     ):

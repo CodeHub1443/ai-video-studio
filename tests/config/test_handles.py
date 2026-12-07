@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,7 @@ from studio.config.handles import (
     HandleError,
     HandleRefused,
     NameClash,
+    RenameUnverified,
     SharingViolation,
     create_dir,
     create_temp_file,
@@ -44,7 +46,7 @@ from studio.config.settings import PathsConfig
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="the handle layer is Windows-only")
 
-W, D, R = FsOp.WRITE, FsOp.DELETE, FsOp.READ
+W, D, R, M = FsOp.WRITE, FsOp.DELETE, FsOp.READ, FsOp.MOVE_SOURCE
 
 
 @dataclass
@@ -86,6 +88,15 @@ def _junction(target: Path, link: Path) -> None:
 
 def _open_store(env: Env, closer: ExitStack) -> DirHandle:
     return closer.enter_context(open_dir(env.policy, env.auth(env.store)))
+
+
+def _bypass_revalidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(handles, "revalidate", lambda policy, a, **kw: a)
+
+
+def _rename(env: Env, handle: FileHandle, target: Path, target_dir: DirHandle) -> None:
+    source = env.auth(handle.path, M)
+    rename_by_handle(env.policy, handle, source, env.auth(target), target_dir)
 
 
 def _make_file(env: Env, closer: ExitStack, parent: DirHandle, name: str, data: bytes):
@@ -295,7 +306,7 @@ def test_rename_by_handle_moves_into_the_target_folder_relative_to_its_handle(
     target_dir = closer.enter_context(create_dir(env.policy, env.auth(env.store / "obj"), parent))
     tf = _make_file(env, closer, parent, "a.part", b"move me")
     target = env.store / "obj" / "final.bin"
-    rename_by_handle(env.policy, tf.handle, env.auth(target), target_dir)
+    _rename(env, tf.handle, target, target_dir)
     assert tf.handle.path == target
     assert not (env.store / "a.part").exists() and target.exists()
     assert file_id(tf.handle) == tf.file_id  # same file, new name
@@ -311,9 +322,7 @@ def test_rename_with_replace_if_exists_false_reports_a_clash_and_keeps_both_file
     (env.store / "obj" / "final.bin").write_bytes(b"winner")
     tf = _make_file(env, closer, parent, "a.part", b"loser")
     with pytest.raises(NameClash):
-        rename_by_handle(
-            env.policy, tf.handle, env.auth(env.store / "obj" / "final.bin"), target_dir
-        )
+        _rename(env, tf.handle, env.store / "obj" / "final.bin", target_dir)
     assert tf.handle.path == env.store / "a.part"  # unchanged bookkeeping
     tf.handle.close()
     assert (env.store / "a.part").read_bytes() == b"loser"
@@ -326,7 +335,7 @@ def test_rename_refuses_a_target_that_is_not_a_child_of_the_target_handle(
     parent = _open_store(env, closer)
     tf = _make_file(env, closer, parent, "a.part", b"x")
     with pytest.raises(HandleRefused, match="direct child"):
-        rename_by_handle(env.policy, tf.handle, env.auth(env.store / "zz" / "y.bin"), parent)
+        _rename(env, tf.handle, env.store / "zz" / "y.bin", parent)
     assert (env.store / "a.part").exists()
 
 
@@ -404,7 +413,7 @@ def test_stage_reopen_publish_chain(env: Env, closer: ExitStack):
             create_dir(env.policy, env.auth(chain.path / part), chain, exist_ok=True)
         )
     final = chain.path / f"{tf.sha256}.mp4"
-    rename_by_handle(env.policy, h, env.auth(final), chain)
+    _rename(env, h, final, chain)
     set_readonly(env.policy, h)
     h.close()
     assert final.read_bytes() == b"hello world"
@@ -475,10 +484,13 @@ def test_a_multi_link_file_is_refused_where_the_guard_refuses_it(env: Env, close
     parent = _open_store(env, closer)
     tf = _make_file(env, closer, parent, "a.part", b"linked")
     tf.handle.close()
+    auths = [env.auth(env.store / "a.part", op) for op in (W, D, M)]  # issued before the link
     os.link(env.store / "a.part", env.outside / "alias.bin")
-    for op in (W, D):
+    for auth in auths:
         with pytest.raises(AccessDenied, match="multiple hard links"):
-            reopen(env.policy, env.auth(env.store / "a.part", op), parent, tf.file_id)
+            reopen(env.policy, auth, parent, tf.file_id)  # reopen itself refuses
+    with pytest.raises(AccessDenied, match="multiple hard links"):
+        env.auth(env.store / "a.part", D)  # and the guard issues nothing new
 
 
 def test_a_link_added_after_authorization_is_refused_by_revalidate_and_by_the_handle(
@@ -523,3 +535,270 @@ def test_a_closed_handle_cannot_be_used(env: Env, closer: ExitStack):
     parent.close()
     with pytest.raises(ValueError, match="closed"):
         create_dir(env.policy, env.auth(env.store / "q"), parent)
+
+
+# --- B-44a: names outside the BMP (F-1) ----------------------------------------------------------------
+
+
+def test_a_name_outside_the_bmp_can_be_created_reopened_and_renamed(env: Env, closer: ExitStack):
+    store = _open_store(env, closer)
+    sub = closer.enter_context(create_dir(env.policy, env.auth(env.store / "d\U0001f600x"), store))
+    tf = _make_file(env, closer, sub, "a\U0001f600b.part", b"smile")
+    tf.handle.close()
+    h = closer.enter_context(
+        reopen(env.policy, env.auth(sub.path / "a\U0001f600b.part", D), sub, tf.file_id)
+    )
+    _rename(env, h, sub.path / "f\U0001f600.bin", sub)
+    h.close()
+    assert os.listdir(env.store) == ["d\U0001f600x"]
+    assert os.listdir(sub.path) == ["f\U0001f600.bin"]
+
+
+# --- B-44a: link count re-read through the handle (F-2) ------------------------------------------------
+
+
+def test_a_link_added_while_the_handle_is_open_is_refused_by_rename_set_readonly_and_delete(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"linked")
+    path = env.store / "a.part"
+    source, delete = env.auth(path, M), env.auth(path, D)
+    target = env.auth(env.store / "b.bin")
+    os.link(path, env.outside / "alias.bin")
+    _bypass_revalidate(monkeypatch)  # the link appeared after the path-based check
+    with pytest.raises(HandleRefused, match="hard links"):
+        rename_by_handle(env.policy, tf.handle, source, target, parent)
+    with pytest.raises(HandleRefused, match="hard links"):
+        set_readonly(env.policy, tf.handle)
+    with pytest.raises(HandleRefused, match="hard links"):
+        delete_by_handle(env.policy, tf.handle, delete)
+    tf.handle.close()
+    assert path.exists() and not (env.store / "b.bin").exists()
+    assert not os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+
+
+# --- B-44a: which authorization a move takes (F-3, R-67) -----------------------------------------------
+
+
+@pytest.mark.parametrize("op", [W, D])
+def test_rename_refuses_a_write_or_delete_source_authorization(
+    env: Env, closer: ExitStack, op: FsOp
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"x")
+    with pytest.raises(HandleRefused, match="not for this operation"):
+        rename_by_handle(
+            env.policy,
+            tf.handle,
+            env.auth(env.store / "a.part", op),
+            env.auth(env.store / "b.bin"),
+            parent,
+        )
+    assert (env.store / "a.part").exists() and not (env.store / "b.bin").exists()
+
+
+def test_rename_refuses_a_move_source_for_another_path(env: Env, closer: ExitStack):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"x")
+    _make_file(env, closer, parent, "other.part", b"y")
+    with pytest.raises(HandleRefused, match="not the object behind the handle"):
+        rename_by_handle(
+            env.policy,
+            tf.handle,
+            env.auth(env.store / "other.part", M),
+            env.auth(env.store / "b.bin"),
+            parent,
+        )
+    assert (env.store / "a.part").exists()
+
+
+@pytest.mark.parametrize("op", [D, M, R])
+def test_rename_refuses_a_target_authorization_that_is_not_write(
+    env: Env, closer: ExitStack, op: FsOp
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"x")
+    with pytest.raises(HandleRefused, match="not for this operation"):
+        rename_by_handle(
+            env.policy,
+            tf.handle,
+            env.auth(env.store / "a.part", M),
+            env.auth(env.store / "b.bin", op),
+            parent,
+        )
+    assert (env.store / "a.part").exists()
+
+
+def test_reopen_accepts_a_move_source_authorization(env: Env, closer: ExitStack):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"x")
+    tf.handle.close()
+    h = closer.enter_context(
+        reopen(env.policy, env.auth(env.store / "a.part", M), parent, tf.file_id)
+    )
+    assert not h.closed
+
+
+# --- B-44a: a non-success NTSTATUS with a handle (F-4) -------------------------------------------------
+
+
+def _warn_after_create(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NtCreateFile does its real work, then answers a warning status (0x80000005)."""
+    real = handles._api()
+
+    def nt_create_file(*args: object) -> int:
+        assert real.n.NtCreateFile(*args) == 0
+        return -0x7FFFFFFB
+
+    shim = SimpleNamespace(
+        k=real.k,
+        n=SimpleNamespace(
+            NtCreateFile=nt_create_file, RtlNtStatusToDosError=real.n.RtlNtStatusToDosError
+        ),
+    )
+    monkeypatch.setattr(handles, "_api", lambda: shim)
+
+
+def test_a_warning_ntstatus_from_a_create_closes_and_removes_the_new_object(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    auth = env.auth(env.store / "w.part")
+    _warn_after_create(monkeypatch)
+    with pytest.raises(HandleError) as info:
+        create_temp_file(env.policy, auth, parent, [b"x"])
+    assert info.value.ntstatus == 0x80000005
+    assert not (env.store / "w.part").exists()
+
+
+def test_a_warning_ntstatus_on_an_open_closes_the_handle_and_keeps_the_file(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"keep")
+    tf.handle.close()
+    auth = env.auth(env.store / "a.part", D)
+    _warn_after_create(monkeypatch)
+    with pytest.raises(HandleError):
+        reopen(env.policy, auth, parent, tf.file_id)
+    with open(env.store / "a.part", "ab"):  # a leaked share-read handle would block this
+        pass
+    assert (env.store / "a.part").read_bytes() == b"keep"
+
+
+# --- B-44a: a rename that cannot be verified (F-5) -----------------------------------------------------
+
+
+def test_a_rename_that_lands_elsewhere_closes_without_deleting_and_tracks_the_location(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"evidence")
+    elsewhere = str(env.store / "elsewhere.bin")
+    monkeypatch.setattr(handles, "_landed", lambda h: elsewhere)
+    with pytest.raises(RenameUnverified) as info:
+        _rename(env, tf.handle, env.store / "b.bin", parent)
+    assert info.value.landed == elsewhere
+    assert info.value.source == env.store / "a.part" and info.value.target == env.store / "b.bin"
+    assert tf.handle.closed and tf.handle.path == Path(elsewhere)
+    assert (env.store / "b.bin").read_bytes() == b"evidence"  # where the kernel really put it
+    assert not (env.store / "a.part").exists()
+
+
+def test_a_rename_whose_landing_cannot_be_read_closes_without_deleting(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"evidence")
+
+    def unreadable(h: int) -> str:
+        raise HandleError("GetFinalPathNameByHandle: forced")
+
+    monkeypatch.setattr(handles, "_landed", unreadable)
+    with pytest.raises(RenameUnverified) as info:
+        _rename(env, tf.handle, env.store / "b.bin", parent)
+    assert info.value.landed is None
+    assert tf.handle.closed and tf.handle.path == env.store / "b.bin"
+    assert tf.handle.auth.path == env.store / "b.bin"
+    assert (env.store / "b.bin").read_bytes() == b"evidence"
+
+
+def test_a_link_appearing_during_the_rename_closes_without_deleting(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"evidence")
+    target = env.store / "b.bin"
+    real = handles._landed
+
+    def link_then_read(h: int) -> str:
+        os.link(target, env.outside / "alias.bin")
+        return real(h)
+
+    monkeypatch.setattr(handles, "_landed", link_then_read)
+    with pytest.raises(RenameUnverified, match="hard links"):
+        _rename(env, tf.handle, target, parent)
+    assert tf.handle.closed and tf.handle.path == target
+    assert target.read_bytes() == b"evidence"
+
+
+# --- B-44a: branches the review found untested (F-6) ---------------------------------------------------
+
+
+def _fail_the_object_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(h: int, path: Path, *, directory: bool) -> None:
+        raise HandleRefused(f"{path}: forced")
+
+    monkeypatch.setattr(handles, "_check_object", refuse)
+
+
+def test_a_failed_check_on_a_created_object_deletes_it(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    _fail_the_object_check(monkeypatch)
+    with pytest.raises(HandleRefused, match="forced"):
+        create_temp_file(env.policy, env.auth(env.store / "n.part"), parent, [b"x"])
+    with pytest.raises(HandleRefused, match="forced"):
+        create_dir(env.policy, env.auth(env.store / "ndir"), parent)
+    assert os.listdir(env.store) == []
+
+
+def test_a_failed_check_on_an_existing_directory_only_closes_it(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    (env.store / "kept").mkdir()
+    _fail_the_object_check(monkeypatch)
+    with pytest.raises(HandleRefused, match="forced"):
+        create_dir(env.policy, env.auth(env.store / "kept"), parent, exist_ok=True)
+    assert (env.store / "kept").is_dir()
+
+
+def test_reopen_refuses_a_junction_at_the_child_name(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    auth = env.auth(env.store / "a.part", D)
+    _junction(env.outside, env.store / "a.part")
+    _bypass_revalidate(monkeypatch)
+    with pytest.raises(HandleRefused):
+        reopen(env.policy, auth, parent, FileId(1, 1))
+
+
+def test_delete_by_handle_and_set_readonly_refuse_when_the_final_path_moved(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    tf = _make_file(env, closer, parent, "a.part", b"x")
+    delete = env.auth(env.store / "a.part", D)
+    moved = str(env.store / "moved.part")
+    monkeypatch.setattr(handles, "_normalised_final_path", lambda h: moved)
+    with pytest.raises(HandleRefused, match="now resolves to"):
+        delete_by_handle(env.policy, tf.handle, delete)
+    with pytest.raises(HandleRefused, match="now resolves to"):
+        set_readonly(env.policy, tf.handle)
+    tf.handle.close()
+    assert (env.store / "a.part").exists()
+    assert not os.stat(env.store / "a.part").st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
