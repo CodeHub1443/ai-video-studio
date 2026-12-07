@@ -10,6 +10,7 @@ outputs:
 constraints:
   dim_multiple: 32
   frame_rule: "8k+1"
+  fps: [24]                  # output fps; the runtime always encodes at 24
 features:
   negative_prompt: none      # negative prompts have no effect in this runtime
   native_audio: true
@@ -17,7 +18,24 @@ features:
   preview: true
 determinism: perceptual
 execution_only: [SYNC_S1]   # UNVERIFIED: that SYNC_S1 does not change output
-managed_environment: [TEMP, TMP, HF_HOME]   # set by the executor; never task parameters, never hashed
+managed_environment:         # set by the executor; never task parameters, never hashed
+  # per attempt
+  - TEMP
+  - TMP
+  # persistent per-engine caches (UNVERIFIED that these cover every cache; pinned by S17)
+  - HF_HOME
+  - TORCH_HOME
+  - XDG_CACHE_HOME
+  - CUDA_CACHE_PATH
+  - TRITON_CACHE_DIR
+  # runtime location and safeguards
+  - LTX_MODELS
+  - LTX_DEVICE
+  - HF_HUB_OFFLINE
+  - TRANSFORMERS_OFFLINE
+  - HF_HUB_DISABLE_TELEMETRY
+  - PYTHONUNBUFFERED
+  - PYTHONDONTWRITEBYTECODE
 resources:
   gpu: exclusive
   # Memory needs are UNKNOWN (null): the earlier 5.5 / 16 / 24 GB figures were guesses and were removed.
