@@ -30,6 +30,13 @@ Backing calls (ctypes only; ``kernel32`` and ``ntdll``): ``CreateFileW`` (open_d
 ``RootDirectory``; PD-1), ``WriteFile``,
 ``ReadFile``, ``SetFilePointerEx``, ``FlushFileBuffers``, ``GetFinalPathNameByHandleW``.
 
+Scratch cleanup (R-68): ``open_child_dir`` (``NtCreateFile``), ``list_dir``
+(``GetFileInformationByHandleEx(FileIdExtdDirectoryInfo)``), ``delete_child`` and ``delete_tree``.
+``delete_child`` is authorized by the PARENT's DELETE authorization, a lexical policy check of the child
+and checks on the child's handle, not by an ``Authorization`` for the child: the guard refuses every
+reparse point, and a link inside a scratch folder must be removable as a name. ``delete_tree`` stops at the
+first refusal and never forces one (no attribute is cleared, no link is followed).
+
 There is no path-based fallback anywhere: no ``os.replace``, ``os.remove`` or ``MoveFileEx`` by path.
 """
 
@@ -48,11 +55,12 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from studio.config.guard import Authorization, is_issued, revalidate
+from studio.config.guard import Authorization, authorize_child, is_issued, revalidate
 from studio.config.paths import PathValidationError, same_path, validate_segment
-from studio.config.scopes import AccessDenied, AccessPolicy, FsOp
+from studio.config.scopes import AccessDenied, AccessPolicy, Actor, FsOp
 
 __all__ = [
+    "DirEntry",
     "DirHandle",
     "FileHandle",
     "FileId",
@@ -66,7 +74,11 @@ __all__ = [
     "create_dir",
     "create_temp_file",
     "delete_by_handle",
+    "delete_child",
+    "delete_tree",
     "file_id",
+    "list_dir",
+    "open_child_dir",
     "open_dir",
     "rename_by_handle",
     "reopen",
@@ -124,6 +136,7 @@ _STATUS_REPARSE_ENCOUNTERED = 0xC000050B
 _STATUS_NOT_A_DIRECTORY = 0xC0000103
 _STATUS_IS_A_DIRECTORY = 0xC00000BA
 _ERROR_FILE_EXISTS = 80
+_ERROR_NO_MORE_FILES = 18
 _ERROR_SHARING_VIOLATION = 32
 _ERROR_ALREADY_EXISTS = 183
 
@@ -164,6 +177,8 @@ _INFO_RENAME = 3
 _INFO_DISPOSITION = 4
 _INFO_ATTRIBUTE_TAG = 9
 _INFO_ID = 18
+_INFO_ID_EXTD_DIR = 19
+_INFO_ID_EXTD_DIR_RESTART = 20
 _NT_FILE_RENAME_INFORMATION = 10  # FILE_INFORMATION_CLASS for NtSetInformationFile
 
 _DIR_READ_ACCESS = _FILE_LIST_DIRECTORY | _FILE_TRAVERSE | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE
@@ -183,6 +198,7 @@ _REOPEN_ACCESS = (
 _MUTATING = frozenset({FsOp.WRITE, FsOp.DELETE})
 _DRIVE_PATH = re.compile(r"^[A-Za-z]:\\")
 _CHUNK = 1 << 20
+_LIST_BUFFER = 1 << 16
 
 # --- ctypes layer --------------------------------------------------------------------------------------
 
@@ -393,6 +409,17 @@ class FileId:
 
 
 @dataclass(frozen=True, slots=True)
+class DirEntry:
+    """One entry of a held directory, as the directory itself reports it (nothing is opened)."""
+
+    name: str
+    is_dir: bool
+    is_reparse_point: bool
+    reparse_tag: int
+    file_id: FileId
+
+
+@dataclass(frozen=True, slots=True)
 class TempFile:
     handle: FileHandle
     sha256: str
@@ -497,9 +524,9 @@ def _child_name(auth: Authorization) -> str:
         raise HandleRefused(f"{auth.path}: invalid name: {exc}") from None
 
 
-def _check_parent(parent: DirHandle, auth: Authorization) -> int:
+def _check_parent(parent: DirHandle, auth: Authorization, *, mutating: bool = True) -> int:
     h = parent._h()
-    if parent.auth.op not in _MUTATING:
+    if mutating and parent.auth.op not in _MUTATING:
         raise HandleRefused(f"{parent.path}: the directory handle was not opened for mutation")
     if not same_path(auth.path.parent, parent.path):
         raise HandleRefused(f"{auth.path}: is not a direct child of {parent.path}")
@@ -854,3 +881,140 @@ def sha256_by_handle(handle: FileHandle) -> str:
         if got.value == 0:
             return digest.hexdigest()
         digest.update(buf.raw[: got.value])
+
+
+# --- 9. scratch cleanup (R-68) -------------------------------------------------------------------------
+
+
+def open_child_dir(policy: AccessPolicy, auth: Authorization, parent: DirHandle) -> DirHandle:
+    """Open the EXISTING direct child directory named by ``auth.path`` relative to ``parent``, without
+    following a reparse point, and check the handle (a junction is refused). ``auth`` may be for READ,
+    WRITE or DELETE, with the access of ``open_dir``; a mutating one needs a mutating parent handle."""
+    fresh = _authorize_use(policy, auth, frozenset({FsOp.READ, FsOp.WRITE, FsOp.DELETE}))
+    name = _child_name(fresh)
+    mutating = fresh.op in _MUTATING
+    parent_raw = _check_parent(parent, fresh, mutating=mutating)
+    raw, _ = _nt_create(
+        parent_raw,
+        name,
+        access=_DIR_READ_ACCESS | (_DIR_WRITE_ACCESS if mutating else 0),
+        share=_SHARE_READ | _SHARE_WRITE,
+        disposition=_FILE_OPEN,
+        options=_FILE_DIRECTORY_FILE,
+        attributes=0,
+        what=f"open directory {fresh.path}",
+    )
+    return _wrap(raw, fresh.path, fresh, directory=True, created=False, cls=DirHandle)
+
+
+def list_dir(handle: DirHandle) -> tuple[DirEntry, ...]:
+    """The entries of a held directory, read through its handle (``.`` and ``..`` omitted). Reparse points
+    are reported, never followed."""
+    raw = handle._h()
+    final = _normalised_final_path(raw)
+    if not same_path(final, handle.path):
+        raise HandleRefused(f"{handle.path}: the directory handle now resolves to {final}")
+    volume = file_id(handle).volume_serial
+    k = _api().k
+    buf = ctypes.create_string_buffer(_LIST_BUFFER)
+    entries: list[DirEntry] = []
+    cls = _INFO_ID_EXTD_DIR_RESTART
+    while True:
+        if not k.GetFileInformationByHandleEx(raw, cls, buf, _LIST_BUFFER):
+            code = _last_error()
+            if code == _ERROR_NO_MORE_FILES:
+                return tuple(entries)
+            raise _win_error(f"list {handle.path}", code)
+        cls = _INFO_ID_EXTD_DIR
+        data = buf.raw
+        offset = 0
+        while True:  # FILE_ID_EXTD_DIR_INFO records
+            step = int.from_bytes(data[offset : offset + 4], "little")
+            attributes = int.from_bytes(data[offset + 56 : offset + 60], "little")
+            length = int.from_bytes(data[offset + 60 : offset + 64], "little")
+            tag = int.from_bytes(data[offset + 68 : offset + 72], "little")
+            ident = int.from_bytes(data[offset + 72 : offset + 88], "little")
+            name = data[offset + 88 : offset + 88 + length].decode("utf-16-le", "surrogatepass")
+            if name not in (".", ".."):
+                reparse = bool(attributes & _ATTR_REPARSE_POINT)
+                entries.append(
+                    DirEntry(
+                        name,
+                        bool(attributes & _ATTR_DIRECTORY),
+                        reparse,
+                        tag if reparse else 0,
+                        FileId(volume, ident),
+                    )
+                )
+            if step == 0:
+                break
+            offset += step
+
+
+def delete_child(policy: AccessPolicy, auth: Authorization, parent: DirHandle, name: str) -> None:
+    """Delete one entry of ``parent``: a file, an EMPTY directory, or a reparse point (removed as a name;
+    its target is never opened). ``auth`` is the DELETE authorization of ``parent`` itself. A multi-link
+    file raises ``HandleRefused``; a read-only file or non-empty directory raises ``HandleError``; another
+    holder raises ``SharingViolation``. Nothing is ever forced."""
+    fresh = _authorize_use(policy, auth, frozenset({FsOp.DELETE}))
+    if not same_path(fresh.path, parent.path):
+        raise HandleRefused(f"{fresh.path}: is not the folder behind the handle ({parent.path})")
+    try:
+        validate_segment(name)
+    except PathValidationError as exc:
+        raise HandleRefused(f"{parent.path}: invalid name {name!r}: {exc}") from None
+    path = parent.path / name
+    decision = policy.check(path, Actor.STUDIO, FsOp.DELETE)
+    if not decision.allowed or decision.scope is None or decision.scope.name != fresh.scope_name:
+        raise HandleRefused(f"{path}: not deletable in scope {fresh.scope_name!r}")
+    parent_raw = parent._h()
+    if parent.auth.op not in _MUTATING:
+        raise HandleRefused(f"{parent.path}: the directory handle was not opened for mutation")
+    final = _normalised_final_path(parent_raw)
+    if not same_path(final, parent.path):
+        raise HandleRefused(f"{parent.path}: the directory handle now resolves to {final}")
+    raw, _ = _nt_create(
+        parent_raw,
+        name,
+        access=_DELETE | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
+        share=_SHARE_READ | _SHARE_WRITE,
+        disposition=_FILE_OPEN,
+        options=0,  # a file, a directory or a reparse point itself
+        attributes=0,
+        what=f"open {path} for delete",
+    )
+    try:
+        landed = _normalised_final_path(raw)
+        if not same_path(landed, path):
+            raise HandleRefused(f"{path}: the opened handle resolves to {landed}")
+        tag = _info(
+            raw, _INFO_ATTRIBUTE_TAG, _FileAttributeTagInfo, "GetFileInformationByHandleEx(tag)"
+        )
+        if not tag.FileAttributes & _ATTR_DIRECTORY:
+            _single_link(raw, path)
+        flag = _FileDispositionInfo(True)
+        if not _api().k.SetFileInformationByHandle(
+            raw, _INFO_DISPOSITION, ctypes.byref(flag), ctypes.sizeof(flag)
+        ):
+            raise _win_error(f"delete {path}")
+    finally:
+        _close_raw(raw)
+
+
+def delete_tree(policy: AccessPolicy, auth: Authorization, dir_handle: DirHandle) -> int:
+    """Delete everything UNDER the held directory, bottom-up, and return the number of entries deleted.
+    The directory itself is kept. ``auth`` is its DELETE authorization. Entries are taken in name order and
+    the first refusal or failure propagates (what was already deleted stays deleted). A reparse point is
+    deleted as a name and never entered."""
+    _authorize_use(policy, auth, frozenset({FsOp.DELETE}))
+    if not same_path(auth.path, dir_handle.path):
+        raise HandleRefused(f"{auth.path}: is not the folder behind the handle ({dir_handle.path})")
+    deleted = 0
+    for entry in sorted(list_dir(dir_handle), key=lambda e: (e.name.casefold(), e.name)):
+        if entry.is_dir and not entry.is_reparse_point:
+            child_auth = authorize_child(policy, auth, entry.name, FsOp.DELETE)
+            with open_child_dir(policy, child_auth, dir_handle) as child:
+                deleted += delete_tree(policy, child_auth, child)
+        delete_child(policy, auth, dir_handle, entry.name)
+        deleted += 1
+    return deleted

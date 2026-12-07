@@ -22,6 +22,7 @@ import pytest
 from studio.config import handles
 from studio.config.guard import authorize
 from studio.config.handles import (
+    DirEntry,
     DirHandle,
     FileHandle,
     FileId,
@@ -34,7 +35,11 @@ from studio.config.handles import (
     create_dir,
     create_temp_file,
     delete_by_handle,
+    delete_child,
+    delete_tree,
     file_id,
+    list_dir,
+    open_child_dir,
     open_dir,
     rename_by_handle,
     reopen,
@@ -802,3 +807,187 @@ def test_delete_by_handle_and_set_readonly_refuse_when_the_final_path_moved(
     tf.handle.close()
     assert (env.store / "a.part").exists()
     assert not os.stat(env.store / "a.part").st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+
+
+# --- B-44a: scratch cleanup (R-68) ---------------------------------------------------------------------
+
+
+def _open_for_delete(env: Env, closer: ExitStack, path: Path) -> DirHandle:
+    return closer.enter_context(open_dir(env.policy, env.auth(path, D)))
+
+
+def _target_folder(env: Env) -> Path:
+    """A folder outside every scope with one file: what a junction in a tree points at."""
+    (env.outside / "precious.bin").write_bytes(b"precious")
+    return env.outside
+
+
+def test_open_child_dir_opens_an_existing_child_relative_to_the_parent_handle(
+    env: Env, closer: ExitStack
+):
+    (env.store / "sub").mkdir()
+    parent = _open_store(env, closer)
+    child = closer.enter_context(open_child_dir(env.policy, env.auth(env.store / "sub", D), parent))
+    assert child.path == env.store / "sub" and child.auth.op is D
+    reader = closer.enter_context(open_dir(env.policy, env.auth(env.store, R)))
+    assert not closer.enter_context(
+        open_child_dir(env.policy, env.auth(env.store / "sub", R), reader)
+    ).closed
+    with pytest.raises(HandleRefused, match="not opened for mutation"):
+        open_child_dir(env.policy, env.auth(env.store / "sub", D), reader)
+
+
+def test_open_child_dir_refuses_a_junction_a_file_and_a_non_direct_child(
+    env: Env, closer: ExitStack, monkeypatch: pytest.MonkeyPatch
+):
+    parent = _open_store(env, closer)
+    (env.store / "f.bin").write_bytes(b"x")
+    (env.store / "a" / "b").mkdir(parents=True)
+    with pytest.raises(HandleRefused, match="wrong kind of object"):
+        open_child_dir(env.policy, env.auth(env.store / "f.bin", D), parent)
+    with pytest.raises(HandleRefused, match="direct child"):
+        open_child_dir(env.policy, env.auth(env.store / "a" / "b", D), parent)
+    auth = env.auth(env.store / "j", D)
+    _junction(env.outside, env.store / "j")
+    _bypass_revalidate(monkeypatch)
+    with pytest.raises(HandleRefused, match="reparse point"):
+        open_child_dir(env.policy, auth, parent)
+
+
+def test_list_dir_reports_names_kinds_links_and_ids_without_following(env: Env, closer: ExitStack):
+    parent = _open_store(env, closer)
+    assert list_dir(parent) == ()
+    tf = _make_file(env, closer, parent, "f.bin", b"x")
+    sub = closer.enter_context(create_dir(env.policy, env.auth(env.store / "d"), parent))
+    _junction(_target_folder(env), env.store / "j")
+    entries = {e.name: e for e in list_dir(parent)}
+    assert sorted(entries) == ["d", "f.bin", "j"]
+    assert all(isinstance(e, DirEntry) for e in entries.values())
+    f, d, j = entries["f.bin"], entries["d"], entries["j"]
+    assert (f.is_dir, f.is_reparse_point, f.file_id) == (False, False, tf.file_id)
+    assert (d.is_dir, d.is_reparse_point, d.file_id) == (True, False, file_id(sub))
+    assert j.is_reparse_point and j.reparse_tag == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+    assert list_dir(parent) == tuple(list_dir(parent))  # the scan restarts every time
+    parent.close()
+    with pytest.raises(ValueError, match="closed"):
+        list_dir(parent)
+
+
+def test_list_dir_reads_every_buffer_of_a_large_folder(env: Env, closer: ExitStack):
+    names = {f"{i:04d}-{'n' * 80}.bin" for i in range(700)}  # more than one 64 KiB buffer
+    for name in names:
+        (env.store / name).touch()
+    listed = list_dir(_open_store(env, closer))
+    assert {e.name for e in listed} == names and len(listed) == len(names)
+
+
+def test_delete_child_deletes_a_file_and_an_empty_folder(env: Env, closer: ExitStack):
+    (env.store / "f.bin").write_bytes(b"x")
+    (env.store / "empty").mkdir()
+    (env.store / "d\U0001f600").mkdir()
+    parent = _open_for_delete(env, closer, env.store)
+    auth = env.auth(env.store, D)
+    for name in ("f.bin", "empty", "d\U0001f600"):
+        delete_child(env.policy, auth, parent, name)
+    assert os.listdir(env.store) == []
+
+
+def test_delete_child_removes_a_junction_as_a_name_and_leaves_its_target(
+    env: Env, closer: ExitStack
+):
+    _junction(_target_folder(env), env.store / "j")
+    parent = _open_for_delete(env, closer, env.store)
+    delete_child(env.policy, env.auth(env.store, D), parent, "j")
+    assert os.listdir(env.store) == []
+    assert (env.outside / "precious.bin").read_bytes() == b"precious"
+
+
+def test_delete_child_refuses_a_multi_link_file_and_keeps_both_names(env: Env, closer: ExitStack):
+    (env.store / "f.bin").write_bytes(b"x")
+    os.link(env.store / "f.bin", env.outside / "alias.bin")
+    parent = _open_for_delete(env, closer, env.store)
+    with pytest.raises(HandleRefused, match="hard links"):
+        delete_child(env.policy, env.auth(env.store, D), parent, "f.bin")
+    assert (env.store / "f.bin").exists() and (env.outside / "alias.bin").exists()
+
+
+def test_delete_child_reports_what_it_cannot_delete_and_never_forces(env: Env, closer: ExitStack):
+    (env.store / "full").mkdir()
+    (env.store / "full" / "x").write_bytes(b"x")
+    ro = env.store / "ro.bin"
+    ro.write_bytes(b"ro")
+    os.chmod(ro, stat.S_IREAD)
+    parent = _open_for_delete(env, closer, env.store)
+    auth = env.auth(env.store, D)
+    for name in ("full", "ro.bin", "missing"):
+        with pytest.raises(HandleError):
+            delete_child(env.policy, auth, parent, name)
+    assert (env.store / "full" / "x").exists() and ro.exists()
+    assert os.stat(ro).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    os.chmod(ro, stat.S_IWRITE)
+
+
+@pytest.mark.parametrize("name", ["..", ".", "a\\b", "x:stream", "trailing.", ""])
+def test_delete_child_refuses_a_name_that_is_not_one_plain_segment(
+    env: Env, closer: ExitStack, name: str
+):
+    parent = _open_for_delete(env, closer, env.store)
+    with pytest.raises(HandleRefused, match="invalid name"):
+        delete_child(env.policy, env.auth(env.store, D), parent, name)
+
+
+def test_delete_child_needs_the_delete_authorization_of_that_parent(env: Env, closer: ExitStack):
+    (env.store / "sub").mkdir()
+    (env.store / "f.bin").write_bytes(b"x")
+    parent = _open_for_delete(env, closer, env.store)
+    with pytest.raises(HandleRefused, match="not for this operation"):
+        delete_child(env.policy, env.auth(env.store, W), parent, "f.bin")
+    with pytest.raises(HandleRefused, match="not the folder behind the handle"):
+        delete_child(env.policy, env.auth(env.store / "sub", D), parent, "f.bin")
+    reader = closer.enter_context(open_dir(env.policy, env.auth(env.store, R)))
+    with pytest.raises(HandleRefused, match="not opened for mutation"):
+        delete_child(env.policy, env.auth(env.store, D), reader, "f.bin")
+    assert (env.store / "f.bin").exists()
+
+
+def test_delete_tree_empties_an_ltx_scratch_folder_and_never_crosses_a_junction(
+    env: Env, closer: ExitStack
+):
+    ltx = next(s for s in env.policy.scopes if s.name == "ltx_scratch")
+    attempt = ltx.base / "attempt-1"
+    (attempt / "tmp" / "deep").mkdir(parents=True)
+    (attempt / "tmp" / "deep" / "a.bin").write_bytes(b"a")
+    (attempt / "tmp" / "b.bin").write_bytes(b"b")
+    (attempt / "empty").mkdir()
+    _junction(_target_folder(env), attempt / "tmp" / "j")
+    root = _open_for_delete(env, closer, attempt)
+    assert delete_tree(env.policy, env.auth(attempt, D), root) == 6
+    assert attempt.is_dir() and os.listdir(attempt) == []
+    assert (env.outside / "precious.bin").read_bytes() == b"precious"
+
+
+def test_delete_tree_stops_at_the_first_refusal(env: Env, closer: ExitStack):
+    tree = env.store / "tree"
+    (tree / "b").mkdir(parents=True)
+    (tree / "a.bin").write_bytes(b"a")
+    (tree / "b" / "linked.bin").write_bytes(b"linked")
+    (tree / "c.bin").write_bytes(b"c")
+    os.link(tree / "b" / "linked.bin", env.outside / "alias.bin")
+    root = _open_for_delete(env, closer, tree)
+    with pytest.raises(HandleRefused, match="hard links"):
+        delete_tree(env.policy, env.auth(tree, D), root)
+    assert sorted(os.listdir(tree)) == ["b", "c.bin"]  # a.bin went first; nothing after the refusal
+    assert (tree / "b" / "linked.bin").exists() and (env.outside / "alias.bin").exists()
+
+
+def test_delete_tree_of_an_empty_folder_deletes_nothing_and_checks_its_authorization(
+    env: Env, closer: ExitStack
+):
+    (env.store / "t").mkdir()
+    root = _open_for_delete(env, closer, env.store / "t")
+    assert delete_tree(env.policy, env.auth(env.store / "t", D), root) == 0
+    with pytest.raises(HandleRefused, match="not the folder behind the handle"):
+        delete_tree(env.policy, env.auth(env.store, D), root)
+    with pytest.raises(HandleRefused, match="not for this operation"):
+        delete_tree(env.policy, env.auth(env.store / "t", W), root)
+    assert (env.store / "t").is_dir()
