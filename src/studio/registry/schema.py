@@ -16,8 +16,10 @@ from typing import Annotated, Any, Final, Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
     StringConstraints,
+    Tag,
     field_validator,
     model_validator,
 )
@@ -264,6 +266,22 @@ class Constraints(_Strict):
     fps: tuple[float, ...] = ()
     max_prompt_tokens: int | None = Field(default=None, ge=1)
 
+    def size_violations(self, width: int, height: int) -> tuple[str, ...]:
+        """Why a ``width`` x ``height`` task does not satisfy these constraints; empty if it does.
+        A fixed size is expressed as ``min == max``."""
+        found: list[str] = []
+        for name, value, low, high in (
+            ("width", width, self.min_width, self.max_width),
+            ("height", height, self.min_height, self.max_height),
+        ):
+            if low is not None and value < low:
+                found.append(f"{name} {value} is below the minimum {low}")
+            if high is not None and value > high:
+                found.append(f"{name} {value} is above the maximum {high}")
+            if self.dim_multiple is not None and value % self.dim_multiple:
+                found.append(f"{name} {value} is not a multiple of {self.dim_multiple}")
+        return tuple(found)
+
 
 class Features(_Strict):
     negative_prompt: NegativePrompt = NegativePrompt.NONE
@@ -314,14 +332,84 @@ class EngineSpec(_Strict):
 
 
 class TemplateRef(_Strict):
-    """Placeholder for a workflow template. Template resolution (paths, hashes, existence) is deferred
-    to milestone M2.1; until then a template can only be declared as explicitly unresolved, so the
-    registry never contains a path that looks real but points at nothing."""
+    """An unresolved workflow template: intent only, no path and no digest, so the registry never
+    contains a path that looks real but points at nothing. See ``ResolvedTemplateRef``."""
 
-    status: Literal["unresolved"] = (
-        "unresolved"  # M2.1 adds "resolved" together with real resolution
-    )
+    status: Literal["unresolved"] = "unresolved"
     hint: str | None = Field(default=None, min_length=1, description="free-text intent, not a path")
+
+
+class PatchTarget(_Strict):
+    """One input of one node in a ComfyUI API-format graph."""
+
+    node: str = Field(min_length=1)
+    input: str = Field(min_length=1)
+
+
+class PatchMap(_Strict):
+    """The ONLY template inputs the studio may change. The role set is closed and every role is
+    required: an unmapped seed or prefix would silently keep the value saved in the template."""
+
+    prompt: PatchTarget
+    seed: PatchTarget
+    save_prefix: PatchTarget
+
+    @model_validator(mode="after")
+    def _distinct_targets(self) -> PatchMap:
+        targets = [(t.node, t.input) for t in (self.prompt, self.seed, self.save_prefix)]
+        if len(set(targets)) != len(targets):
+            raise ValueError("two patch roles name the same (node, input) target")
+        return self
+
+    def targets(self) -> tuple[tuple[str, PatchTarget], ...]:
+        return (("prompt", self.prompt), ("seed", self.seed), ("save_prefix", self.save_prefix))
+
+
+class OutputSize(_Strict):
+    """The fixed pixel size the template produces; it is not patched per task."""
+
+    width: int = Field(strict=True, ge=1)
+    height: int = Field(strict=True, ge=1)
+
+
+TEMPLATE_DIR: Final = "workflows/"
+TEMPLATE_SUFFIX: Final = ".api.json"
+
+
+class ResolvedTemplateRef(_Strict):
+    """A versioned workflow template in the repository (ADR-0012 g). Only the declaration is checked
+    here; ``studio.registry.templates`` reads the file and verifies the digest and patch targets."""
+
+    status: Literal["resolved"]
+    path: str = Field(description="repository-relative, forward slashes, under workflows/")
+    sha256: Sha256
+    patch: PatchMap
+    output: OutputSize
+
+    @field_validator("path")
+    @classmethod
+    def _under_workflows(cls, v: str) -> str:
+        try:
+            validate_relative_posix(v)
+        except PathValidationError as exc:
+            raise ValueError(f"template path {v!r}: {exc}") from None
+        if not (v.startswith(TEMPLATE_DIR) and v.endswith(TEMPLATE_SUFFIX)):
+            raise ValueError(
+                f"template path {v!r} must be under {TEMPLATE_DIR} and end with {TEMPLATE_SUFFIX}"
+            )
+        return v
+
+
+def _template_status(v: Any) -> Any:
+    if isinstance(v, dict):
+        return v.get("status", "unresolved")
+    return getattr(v, "status", "unresolved")
+
+
+AnyTemplateRef = Annotated[
+    Annotated[TemplateRef, Tag("unresolved")] | Annotated[ResolvedTemplateRef, Tag("resolved")],
+    Discriminator(_template_status),
+]
 
 
 class BindingSpec(_Strict):
@@ -353,5 +441,17 @@ class BindingSpec(_Strict):
         description="replaces the engine's recovery block as a whole; absent = the engine's block",
     )
     resources: ResourceProfile
-    template: TemplateRef | None = None
+    template: AnyTemplateRef | None = None
     notes: str = ""
+
+    @model_validator(mode="after")
+    def _fixed_template_size(self) -> BindingSpec:
+        if isinstance(self.template, ResolvedTemplateRef):
+            c, size = self.constraints, self.template.output
+            declared = (c.min_width, c.max_width, c.min_height, c.max_height)
+            if declared != (size.width, size.width, size.height, size.height):
+                raise ValueError(
+                    "a resolved template has a fixed size: constraints min/max width and height "
+                    f"must all equal its output size {size.width}x{size.height}"
+                )
+        return self

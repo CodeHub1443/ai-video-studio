@@ -7,7 +7,8 @@ and specs are canonical JSON v2 text; fps is the ``Rational`` text ``num/den``; 
 with an offset. The CHECKs are a second net: the codec validates on load (``codec.py``).
 
 The Alembic revision ``m04_0001`` holds this DDL as frozen text. A test compares the migrated database with
-``create_all`` of this module, so an edit here without a new revision fails the suite.
+``create_all`` of this module, so an edit here without a matching DDL change fails the suite. Until S13 creates
+the first database that change is made in ``m04_0001`` itself (ruling R-63); afterwards it is a new revision.
 """
 
 from __future__ import annotations

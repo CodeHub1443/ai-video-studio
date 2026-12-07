@@ -1,0 +1,126 @@
+{
+  "8": {
+    "inputs": {
+      "samples": [
+        "73",
+        0
+      ],
+      "vae": [
+        "61",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode",
+      "cnr_id": "comfy-core",
+      "ver": "0.7.0"
+    }
+  },
+  "31": {
+    "inputs": {
+      "filename_prefix": "ZImage/%date:yyyy_MM_dd%/ZI",
+      "civitai_compatible_metadata": true,
+      "images": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "SaveImage //ZImagePowerNodes",
+    "_meta": {
+      "title": "⚡| Save Image"
+    }
+  },
+  "32": {
+    "inputs": {
+      "orientation": false,
+      "ratio": "3:2  (photo)",
+      "size": "small",
+      "batch_size": 1
+    },
+    "class_type": "EmptyZImageLatentImage //ZImagePowerNodes",
+    "_meta": {
+      "title": "⚡| Empty Z-Image Latent Image"
+    }
+  },
+  "43": {
+    "inputs": {
+      "style": "\"Production Photo\"",
+      "gallery": null,
+      "spacer": null,
+      "text": "Create a premium luxury perfume advertising photograph with a dark, sophisticated cinematic atmosphere.\n\nPRODUCT PRESERVATION:\nThe original perfume bottle is the exact hero product. Preserve its original geometry, silhouette, proportions, transparent glass construction, liquid color, internal spray tube, metallic atomizer and cap. Keep the bottle recognizable and structurally consistent with the reference image.\n\nENVIRONMENT:\nReplace the bright beige studio environment and travertine pedestal with a deep charcoal-black luxury studio setting. The bottle stands on a polished black obsidian surface with subtle reflections. Background is nearly black with elegant tonal gradients.\n\nCINEMATIC LIGHTING:\nA narrow, controlled warm key light illuminates the perfume from the upper left. Delicate golden rim lighting outlines the glass edges. Subtle highlights reveal the transparent glass, liquid and metallic cap. Deep shadows create dramatic contrast without losing product detail.\n\nCAMERA AND COMPOSITION:\nPremium fragrance campaign photography. Vertical composition, centered hero product, elegant negative space, medium-format commercial photography, shallow atmospheric depth.\n\nVISUAL QUALITY:\nPhotorealistic, refined, cinematic, sophisticated, premium luxury advertising art direction.\n\nSTRICT CONSTRAINTS:\nOne bottle only. No people, hands, flowers, additional objects, labels, typography, logos, watermarks or decorative props. No bottle deformation. No duplicated products. No cartoon or CGI appearance.",
+      "clip": [
+        "60",
+        0
+      ]
+    },
+    "class_type": "StylePromptEncoder2 //ZImagePowerNodes",
+    "_meta": {
+      "title": "⚡| Style & Prompt Encoder"
+    }
+  },
+  "59": {
+    "inputs": {
+      "unet_name": "z_image_turbo-Q5_K_S.gguf"
+    },
+    "class_type": "UnetLoaderGGUF",
+    "_meta": {
+      "title": "Unet Loader (GGUF)",
+      "cnr_id": "comfyui-gguf",
+      "aux_id": "city96/ComfyUI-GGUF",
+      "ver": "1.1.8"
+    }
+  },
+  "60": {
+    "inputs": {
+      "clip_name": "Qwen3-4B-Q8_0.gguf",
+      "type": "lumina2"
+    },
+    "class_type": "CLIPLoaderGGUF",
+    "_meta": {
+      "title": "CLIPLoader (GGUF)",
+      "cnr_id": "comfyui-gguf",
+      "aux_id": "city96/ComfyUI-GGUF",
+      "ver": "1.1.8"
+    }
+  },
+  "61": {
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.75"
+    }
+  },
+  "73": {
+    "inputs": {
+      "seed": 178,
+      "steps": 8,
+      "ibias": 0,
+      "divider": null,
+      "turbo_creativity": false,
+      "old_scheduler": false,
+      "noise_injection": false,
+      "alternative_refiner": false,
+      "latent_input": [
+        "32",
+        0
+      ],
+      "model": [
+        "59",
+        0
+      ],
+      "positive": [
+        "43",
+        0
+      ]
+    },
+    "class_type": "ZSamplerTurbo2Simple //ZImagePowerNodes",
+    "_meta": {
+      "title": "⚡| Z-Sampler Turbo v2 (Simple)"
+    }
+  }
+}

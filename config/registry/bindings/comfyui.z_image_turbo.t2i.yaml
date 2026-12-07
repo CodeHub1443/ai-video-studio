@@ -8,7 +8,13 @@ inputs: []
 outputs:
   - {role: image, media_type: image}
 constraints:
-  dim_multiple: 16          # UNVERIFIED: must be confirmed against the saved workflow (M2.1)
+  dim_multiple: 16          # UNVERIFIED: not confirmed for sizes other than the template's
+  # Fixed size: the template's size is not patched, so min = max = template.output below.
+  # UNVERIFIED until S14 probes a real output.
+  min_width: 832
+  max_width: 832
+  min_height: 1248
+  max_height: 1248
 features:
   negative_prompt: none
 determinism: perceptual
@@ -23,5 +29,13 @@ resources:
   est_minutes: {value: null, basis: unknown}
   notes: Model files total about 9 GB and ComfyUI offloads, so file size alone does not bound VRAM.
 template:
-  status: unresolved        # resolved in M2.1; the template file does not exist yet
-  hint: Z-Image-Turbo text-to-image, ComfyUI API format
+  status: resolved
+  path: workflows/comfyui/z_image_turbo_t2i.api.json
+  sha256: a3746d3df5e3c01b692e143aa9623607e207cabc719e13a715f4f49db1c5ce59
+  patch:                    # the only inputs the studio may change
+    prompt: {node: "43", input: text}
+    seed: {node: "73", input: seed}
+    save_prefix: {node: "31", input: filename_prefix}
+  # Produced by node 32 (ratio "3:2  (photo)", size "small", orientation false = portrait), computed
+  # from ComfyUI-ZImagePowerNodes nodes/empty_zimage_latent_image.py. UNVERIFIED until S14.
+  output: {width: 832, height: 1248}
